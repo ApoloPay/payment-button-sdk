@@ -45,7 +45,7 @@ export const en: Dictionary = {
       noReloadPageTitle: 'Please do not <span style="color: var(--apolo-accent)">reload the page!</span>',
       noReloadPageSubTitle: 'The screen will update when you confirm your payment',
       selectNetworkLater: 'You will be able to select your preferred network later',
-      disclaimerTitle: 'Disclaimer',
+      disclaimerTitle: 'Terms and Conditions',
       disclaimerSubtitle: 'By using Nexora to process your payment in cryptocurrencies, you accept the following operating conditions:',
       disclaimerBody: `
         <strong>1. Role of Nexora:</strong> We are exclusively a technological payment gateway.
@@ -96,7 +96,7 @@ export const en: Dictionary = {
     connectError: 'Connection error in real time.',
     socketConnectionError: 'Connection error in socket.',
     dataLoadError: 'Could not load payment options.',
-    qrFetchError: 'Failed to get payment details.',
+    qrFetchError: "We couldn't prepare the payment. Check your connection and try again, or pick another network.",
     paymentProcessNotAvailable: 'The payment process is not available.',
     getAssetsError: 'Failed to get assets.',
     unknownError: 'An unexpected error occurred.',

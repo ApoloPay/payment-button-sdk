@@ -78,7 +78,12 @@ class SocketService {
       final response = _SocketResponse.fromJson(data);
 
       if (!response.success) {
-        return options.onError?.call(ClientError.fromError(response.toJson()));
+        return options.onError?.call(ClientError(
+          code: ClientCode.paymentFailed,
+          message: response.message.isNotEmpty
+              ? response.message
+              : I18n.t.errors.paymentFailed,
+        ));
       }
 
       if (response.event == SocketEvents.partialPayment) {
@@ -101,8 +106,8 @@ class SocketService {
     _socket?.onConnectError((error) {
       options.onError?.call(ClientError.fromError(
         error,
-        code: ClientCode.socketConnectionError,
-        message: 'Error de conexión con el servidor en tiempo real.',
+        code: ClientCode.connectError,
+        message: I18n.t.errors.connectError,
       ));
       disconnect();
     });

@@ -41,3 +41,43 @@ describe('smartpay-payment-modal: catalog that failed to load', () => {
     expect(retry).toBeUndefined();
   });
 });
+
+// docs/CHECKOUT_FLOW.md, phase 1: confirming the network failed. Before, the
+// buyer stayed on the network list with no message at all.
+describe('smartpay-payment-modal: network confirmation failed', () => {
+  let el: PaymentModal;
+
+  afterEach(() => el?.remove());
+
+  const assets = [{
+    id: 'usdt', name: 'Tether USD', symbol: 'USDT', image: '',
+    networks: [{ id: 'usdt-eth', name: 'Ethereum', network: 'ethereum', image: '', isNative: false }],
+  }];
+
+  async function mount(props: Partial<PaymentModal>) {
+    el = document.createElement('smartpay-payment-modal') as PaymentModal;
+    Object.assign(el, {
+      isOpen: true, isLoadingData: false, assets, selectedAsset: 'usdt', currentStep: 1, ...props,
+    });
+    document.body.appendChild(el);
+    await el.updateComplete;
+    return el.shadowRoot!;
+  }
+
+  it('shows the error above the networks', async () => {
+    const root = await mount({
+      status: 'error',
+      error: { code: 'qr_fetch_error', message: 'No pudimos preparar el pago.' } as never,
+    });
+
+    const alert = root.querySelector('.network-error');
+    expect(alert?.textContent).toContain('No pudimos preparar el pago.');
+    expect(alert?.getAttribute('role')).toBe('alert');
+    expect(root.textContent).toContain('Ethereum');
+  });
+
+  it('shows nothing when there was no error', async () => {
+    const root = await mount({ status: 'idle', error: null });
+    expect(root.querySelector('.network-error')).toBeNull();
+  });
+});

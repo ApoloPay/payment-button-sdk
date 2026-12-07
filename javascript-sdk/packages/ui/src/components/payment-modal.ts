@@ -229,6 +229,17 @@ export class PaymentModal extends LitElement {
     qrBaseStyles,
     spinnerStyles,
     css`
+      /* Confirming the network failed: say so above the list, so the buyer can retry. */
+      .network-error {
+        margin: 0 0 1rem;
+        padding: 0.75rem 1rem;
+        border-radius: 8px;
+        background: rgba(180, 35, 50, 0.08);
+        color: #b42332;
+        font-size: 0.9rem;
+        text-align: center;
+      }
+
       /* --- HEADER --- */
       .modal-header {
         position: relative; /* Para posicionar el botón de cerrar */
@@ -768,6 +779,9 @@ export class PaymentModal extends LitElement {
       content = html`
         <h2>${unsafeHTML(t.modal.titles.selectNetwork)}</h2>
         <p class="subtitle">${t.modal.subtitles.selectNetwork}</p>
+        ${this.status === 'error' && this.error
+          ? html`<p class="network-error" role="alert">${this.error.message || t.errors.qrFetchError}</p>`
+          : ''}
 
         <div class="selection-list">
           ${this.currentAsset?.networks.map((network: Network) => html`

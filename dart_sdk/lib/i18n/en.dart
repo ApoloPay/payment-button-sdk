@@ -118,7 +118,8 @@ const en = Dictionary(
     connectError: 'Connection error in real time.',
     socketConnectionError: 'Connection error in socket.',
     dataLoadError: 'Could not load payment options.',
-    qrFetchError: 'Failed to get payment details.',
+    qrFetchError:
+        "We couldn't prepare the payment. Check your connection and try again, or pick another network.",
     paymentProcessNotAvailable: 'The payment process is not available.',
     getAssetsError: 'Failed to get assets.',
     unknownError: 'An unexpected error occurred.',

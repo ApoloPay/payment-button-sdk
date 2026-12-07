@@ -118,7 +118,8 @@ const es = Dictionary(
     connectError: 'Error de conexión.',
     socketConnectionError: 'Error de conexión en el socket.',
     dataLoadError: 'No se pudo cargar los datos de pago.',
-    qrFetchError: 'Fallo al obtener los detalles del código QR.',
+    qrFetchError:
+        'No pudimos preparar el pago. Revisa tu conexión e intenta de nuevo, o elige otra red.',
     paymentProcessNotAvailable: 'El proceso de pago no está disponible.',
     getAssetsError: 'Error al obtener los activos.',
     unknownError: 'Ocurrió un error inesperado.',

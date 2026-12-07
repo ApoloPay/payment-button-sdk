@@ -98,6 +98,9 @@ class _SmartPayModalState extends State<SmartPayModal>
   ClientResponseBase? _finalResult;
   Timer? _timer;
   bool _isCopied = false;
+
+  /// Confirming the selected network failed: shown above the network list.
+  String? _networkError;
   final StreamController<String> _timerController =
       StreamController<String>.broadcast();
 
@@ -464,7 +467,10 @@ class _SmartPayModalState extends State<SmartPayModal>
       if (response != true) return;
     }
 
-    setState(() => _isLoading = true);
+    setState(() {
+      _isLoading = true;
+      _networkError = null;
+    });
 
     try {
       final qrData = await _service.fetchQrCodeDetails(
@@ -492,9 +498,28 @@ class _SmartPayModalState extends State<SmartPayModal>
 
       debugPrint('Error fetching QR details: ${err.message}');
 
+      _networkError =
+          err.message.isNotEmpty ? err.message : I18n.t.errors.qrFetchError;
+      _isLoading = false;
+      if (mounted) setState(() {});
+    } catch (err) {
+      debugPrint('Error fetching QR details: $err');
+
+      _networkError = I18n.t.errors.qrFetchError;
       _isLoading = false;
       if (mounted) setState(() {});
     }
+  }
+
+  /// Back from the QR to the network list, like the JS SDK: that QR is no
+  /// longer being paid here, so stop its countdown and its socket (otherwise
+  /// the timer could still expire the modal from the network list).
+  void _leaveQr() {
+    _timer?.cancel();
+    _service.disconnectWebSocket();
+    _qrData = null;
+    _finalResult = null;
+    _currentStep = ModalStep.selectNetwork;
   }
 
   Future<void> _handlePayFromDevice() async {
@@ -605,11 +630,11 @@ class _SmartPayModalState extends State<SmartPayModal>
                   icon: const Icon(Icons.arrow_back, color: NexoraStyle.gray),
                   onPressed: () {
                     setState(() {
+                      _networkError = null;
                       if (_currentStep == ModalStep.selectNetwork) {
                         _currentStep = ModalStep.selectAsset;
-                      }
-                      if (_currentStep == ModalStep.showQr) {
-                        _currentStep = ModalStep.selectNetwork;
+                      } else if (_currentStep == ModalStep.showQr) {
+                        _leaveQr();
                       }
                     });
                   },
@@ -745,6 +770,28 @@ class _SmartPayModalState extends State<SmartPayModal>
               title: I18n.t.modal.titles.selectNetwork,
               subtitle: I18n.t.modal.subTitles.selectNetwork,
             ),
+            if (_networkError case final error?)
+              Container(
+                width: double.infinity,
+                margin: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                decoration: BoxDecoration(
+                  color: NexoraStyle.error.withValues(alpha: 0.08),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    error,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      color: NexoraStyle.error,
+                      fontSize: 14,
+                    ),
+                  ),
+                ),
+              ),
             Expanded(child: _buildNetworkList()),
           ],
         );
