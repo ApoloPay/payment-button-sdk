@@ -13,6 +13,7 @@ import 'package:nexora_smartpay_sdk/utils/amount_formatter.dart';
 import 'package:nexora_smartpay_sdk/utils/build_rich_text.dart';
 import 'package:nexora_smartpay_sdk/utils/nexora_style.dart';
 import 'package:nexora_smartpay_sdk/widgets/info_modal.dart';
+import 'package:nexora_smartpay_sdk/widgets/checkout/binance_mark.dart';
 import 'package:nexora_smartpay_sdk/widgets/checkout/catalog_icon.dart';
 import 'package:nexora_smartpay_sdk/widgets/checkout/payment_method.dart';
 import 'package:nexora_smartpay_sdk/widgets/scrollbar.dart';
@@ -848,7 +849,7 @@ class _SmartPayModalState extends State<SmartPayModal> {
   }
 
   Widget _buildQrFormatSwitch() {
-    Widget option(String label, _QrFormat format) {
+    Widget option(String label, _QrFormat format, Widget icon) {
       final selected = _qrFormat == format;
       return Expanded(
         child: Semantics(
@@ -864,13 +865,23 @@ class _SmartPayModalState extends State<SmartPayModal> {
                 color: selected ? NexoraStyle.black : Colors.white,
                 borderRadius: BorderRadius.circular(NexoraStyle.buttonRadius),
               ),
-              child: Text(
-                label,
-                style: TextStyle(
-                  color: selected ? Colors.white : NexoraStyle.black,
-                  fontWeight: FontWeight.w600,
-                  fontSize: 13,
-                ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  icon,
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      label,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: selected ? Colors.white : NexoraStyle.black,
+                        fontWeight: FontWeight.w600,
+                        fontSize: 13,
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
@@ -885,8 +896,22 @@ class _SmartPayModalState extends State<SmartPayModal> {
         borderRadius: BorderRadius.circular(NexoraStyle.buttonRadius + 4),
       ),
       child: Row(children: [
-        option(I18n.t.modal.checkout.qrAnyWallet, _QrFormat.anyWallet),
-        option(I18n.t.modal.checkout.qrBinance, _QrFormat.binance),
+        option(
+          I18n.t.modal.checkout.qrAnyWallet,
+          _QrFormat.anyWallet,
+          Icon(
+            Icons.qr_code_2,
+            size: 18,
+            color: _qrFormat == _QrFormat.anyWallet
+                ? Colors.white
+                : NexoraStyle.black,
+          ),
+        ),
+        option(
+          I18n.t.modal.checkout.qrBinance,
+          _QrFormat.binance,
+          const BinanceMark(),
+        ),
       ]),
     );
   }

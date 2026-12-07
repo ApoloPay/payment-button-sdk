@@ -1,4 +1,4 @@
-import { LitElement, html, css, nothing } from 'lit';
+import { LitElement, html, css, nothing, svg } from 'lit';
 import { property, query, state } from 'lit/decorators.js';
 import {
   ClientCode,
@@ -23,6 +23,21 @@ import type { ModalStatus } from '../types/status.type';
 import { amountFormatter } from '../utils/amount-formatter';
 
 type QrFormat = 'anyWallet' | 'binance';
+
+/** A plain QR glyph for the "Any wallet" option, in the text color. */
+const qrIcon = svg`<svg class="format-icon" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor">
+  <path d="M3 3h8v8H3V3zm2 2v4h4V5H5zm8-2h8v8h-8V3zm2 2v4h4V5h-4zM3 13h8v8H3v-8zm2 2v4h4v-4H5zm8-2h2v2h-2v-2zm2 2h2v2h-2v-2zm-2 2h2v2h-2v-2zm4 0h2v2h-2v-2zm2-4h2v2h-2v-2zm0 4h2v4h-4v-2h2v-2zm-4 2h2v2h-2v-2z"/>
+</svg>`;
+
+/**
+ * Small mark for the "Binance" option, in Binance yellow: the same as Nexora
+ * POS's. Placeholder until the official logo from Binance's brand kit is
+ * added (in both SDKs and the POS).
+ */
+const binanceMark = svg`<svg class="format-icon" viewBox="0 0 18 18" aria-hidden="true">
+  <rect x="3.42" y="3.42" width="11.16" height="11.16" rx="1.44" fill="#F0B90B" transform="rotate(45 9 9)"/>
+  <rect x="7.02" y="7.02" width="3.96" height="3.96" fill="#000" transform="rotate(45 9 9)"/>
+</svg>`;
 
 /**
  * The SmartPay payment modal, following the common QR checkout shared with
@@ -380,6 +395,13 @@ export class PaymentModal extends LitElement {
         font-size: 0.8rem;
         cursor: pointer;
       }
+      .format-switch button {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+      }
+      .format-icon { width: 18px; height: 18px; flex-shrink: 0; }
       .format-switch button[aria-pressed='true'] {
         background: var(--smartpay-text);
         color: white;
@@ -841,8 +863,8 @@ export class PaymentModal extends LitElement {
       ${header}
 
       <div class="format-switch" role="group">
-        <button aria-pressed=${this.qrFormat === 'anyWallet'} @click=${() => (this.qrFormat = 'anyWallet')}>${checkout.qrAnyWallet}</button>
-        <button aria-pressed=${this.qrFormat === 'binance'} @click=${() => (this.qrFormat = 'binance')}>${checkout.qrBinance}</button>
+        <button aria-pressed=${this.qrFormat === 'anyWallet'} @click=${() => (this.qrFormat = 'anyWallet')}>${qrIcon}${checkout.qrAnyWallet}</button>
+        <button aria-pressed=${this.qrFormat === 'binance'} @click=${() => (this.qrFormat = 'binance')}>${binanceMark}${checkout.qrBinance}</button>
       </div>
 
       <div class="qr-frame">
