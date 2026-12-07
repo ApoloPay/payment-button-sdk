@@ -81,8 +81,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('SmartPayModal (sandbox) renders the asset and network steps',
-      (tester) async {
+  testWidgets('SmartPayModal (sandbox) renders the QR step', (tester) async {
     tester.view.physicalSize = const Size(1200, 1600);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -99,24 +98,31 @@ void main() {
         ),
       ));
       // The sandbox catalog fetch fails under flutter_test (no network) and
-      // falls back to SandboxData.fallbackAssets.
-      for (var i = 0; i < 50; i++) {
+      // falls back to SandboxData.fallbackAssets; then comes the one notice.
+      // Everything stays in runAsync: the flow started in real time.
+      final understood = find.text(I18n.t.modal.actions.understood);
+      for (var i = 0; i < 50 && understood.evaluate().isEmpty; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 100));
         await tester.pump();
-        if (find.byType(CircularProgressIndicator).evaluate().isEmpty) break;
+      }
+      expect(tester.takeException(), isNull);
+
+      // Straight to the QR with USDT on Ethereum.
+      await tester.tap(understood);
+      for (var i = 0; i < 5; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        await tester.pump();
       }
     });
 
-    expect(find.byType(CircularProgressIndicator), findsNothing);
     expect(find.text('USDT'), findsWidgets);
-    expect(tester.takeException(), isNull);
-
-    await tester.tap(find.text('USDT').first);
-    await tester.pumpAndSettle();
-
-    // The apolopay network has no image in the sandbox data, so its card
-    // falls back to the Nexora mark instead of a network icon.
+    // The sandbox networks have no image, so the QR center falls back to the
+    // Nexora mark instead of a network icon.
     expect(find.byType(NexoraMark), findsWidgets);
+    expect(find.textContaining('Apolo'), findsNothing);
     expect(tester.takeException(), isNull);
+
+    // Ends the countdown's periodic timer.
+    await tester.pumpWidget(const SizedBox());
   });
 }

@@ -8,14 +8,16 @@ import 'package:nexora_smartpay_sdk/models/smartpay_models.dart';
 import 'package:nexora_smartpay_sdk/services/smart_pay_client.dart';
 import 'package:nexora_smartpay_sdk/widgets/smartpay_modal.dart';
 
-// docs/CHECKOUT_FLOW.md, phase 1: when confirming the network fails the
-// buyer sees why on the network list (before, it silently stayed there), and
-// the message goes away with that attempt.
+// docs/CHECKOUT_FLOW.md: when the first deposit address can't be requested
+// (after the notice), the buyer sees why and can retry, instead of a modal
+// stuck loading.
 void main() {
-  testWidgets('a failed network confirmation is shown above the networks',
+  testWidgets('a failed deposit request shows the error and a retry',
       (tester) async {
+    var confirmRequests = 0;
     final client = MockClient((request) async {
       if (request.url.path.endsWith('/process/confirm')) {
+        confirmRequests++;
         throw http.ClientException('offline', request.url);
       }
       return http.Response(
@@ -58,29 +60,21 @@ void main() {
       await tester.pump();
       await tester.pump();
 
-      Future<void> pickEthereum() async {
-        await tester.tap(find.text('Ethereum'));
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('Entendido'));
-        await tester.pump();
-        await tester.pump();
-      }
-
-      await tester.tap(find.text('USDT'));
-      await tester.pumpAndSettle();
-      await pickEthereum();
+      await tester.tap(find.text('Entendido'));
+      await tester.pump();
+      await tester.pump();
 
       const message = 'No pudimos preparar el pago. Revisa tu conexión e '
           'intenta de nuevo, o elige otra red.';
       expect(find.text(message), findsOneWidget);
-      expect(find.text('Ethereum'), findsOneWidget,
-          reason: 'still on the list');
+      expect(confirmRequests, 1);
 
-      // Back to the assets: the error belonged to that attempt.
-      await tester.tap(find.byIcon(Icons.arrow_back));
-      await tester.pumpAndSettle();
-      expect(find.text(message), findsNothing);
-      expect(find.text('USDT'), findsOneWidget);
+      // Retrying asks again (the notice was already accepted).
+      await tester.tap(find.text('Reintentar'));
+      await tester.pump();
+      await tester.pump();
+      expect(confirmRequests, 2);
+      expect(find.text(message), findsOneWidget);
     }, () => client);
   });
 }

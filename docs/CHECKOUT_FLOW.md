@@ -43,7 +43,8 @@ Desde acá en adelante el flujo es el mismo.
 - **Solo SDK — aviso bloqueante, antes de pedir la dirección.** Junta los términos actuales
   (diálogo "Términos y Condiciones") y la confirmación de la red en un solo diálogo, que nombra la
   moneda y la red elegidas. Se acepta una vez por apertura del modal. Cancelarlo cierra el modal
-  (evento `dismissed`, como hoy).
+  (evento `dismissed`, como hoy). Los términos dejan de mostrarse en el botón: viven en este
+  aviso, dentro del modal.
 - **Solo SDK — al cambiar de red** desde el QR, una confirmación corta de la red nueva ("Vas a
   pagar con {moneda} por la red {red}…") antes de pedir la nueva dirección. Cambiar solo la moneda
   sin cambiar de red no la pide.
@@ -121,7 +122,9 @@ Montos: lo que se muestra como pendiente es siempre lo que falta por pagar, nunc
 | Con resultado final | Cierra sin preguntar | Cierra |
 
 En el SDK la confirmación aplica a la X, Esc, el fondo (si `barrierDismissible`) y el botón atrás
-del sistema. No hay PIN.
+del sistema. No hay PIN. El código del pago (el `processId`) se muestra en un recuadro con botón
+"Copiar", tanto en la confirmación con pago parcial como en el resultado "vencido" con pago
+parcial, porque es lo que el comprador le da a soporte.
 
 ## 7. Diferencias propias de cada plataforma (se mantienen)
 

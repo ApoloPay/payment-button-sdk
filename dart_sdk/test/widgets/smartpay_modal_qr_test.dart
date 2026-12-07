@@ -35,12 +35,7 @@ void main() {
     await tester.pump();
     await tester.pump();
 
-    await tester.tap(find.text('USDT'));
-    await tester.pump();
-
-    await tester.tap(find.text('NEAR'));
-    await tester.pumpAndSettle();
-    // Network disclaimer.
+    // Straight to the QR (USDT on Ethereum) after the one notice.
     await tester.tap(find.text(I18n.t.modal.actions.understood));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));

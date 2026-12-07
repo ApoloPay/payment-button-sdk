@@ -65,8 +65,9 @@ void main() {
       await tester.pump();
       await tester.pump();
 
+      // Loaded: next is the one notice, before the QR.
       expect(find.text('Reintentar'), findsNothing);
-      expect(find.text('USDT'), findsOneWidget);
+      expect(find.text('Entendido'), findsOneWidget);
     }, () => client);
   });
 }

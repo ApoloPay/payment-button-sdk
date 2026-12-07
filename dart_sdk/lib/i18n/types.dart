@@ -28,6 +28,7 @@ class DictionaryModal {
     required this.warnings,
     required this.success,
     required this.sandbox,
+    required this.checkout,
   });
   final DictionaryModalTitles titles;
   final DictionaryModalSubTitles subTitles;
@@ -37,6 +38,7 @@ class DictionaryModal {
   final DictionaryModalWarnings warnings;
   final DictionaryModalSuccess success;
   final DictionaryModalSandbox sandbox;
+  final DictionaryModalCheckout checkout;
 }
 
 class DictionaryModalTitles {
@@ -177,6 +179,59 @@ class DictionaryModalSandbox {
   final String qrInfo;
   final String qrPlaceholder;
   final String simulateButton;
+}
+
+/// The common QR checkout (nexora_smartpay_sdk docs/CHECKOUT_FLOW.md): the
+/// QR screen with its payment-method bar, the notices and leaving.
+class DictionaryModalCheckout {
+  const DictionaryModalCheckout({
+    required this.networkConfirmTitle,
+    required this.networkConfirmBody,
+    required this.preparing,
+    required this.expiresIn,
+    required this.qrAnyWallet,
+    required this.qrBinance,
+    required this.binanceHint,
+    required this.qrCaption,
+    required this.assetLabel,
+    required this.selectAssetSheet,
+    required this.selectNetworkSheet,
+    required this.networkHint,
+    required this.sendExactly,
+    required this.partialNotice,
+    required this.onlyNetworkWarning,
+    required this.checkingExpiry,
+    required this.expiredPartial,
+    required this.leaveTitle,
+    required this.leaveBody,
+    required this.leavePartialBody,
+    required this.leaveConfirm,
+    required this.leaveStay,
+    required this.changeMethodError,
+  });
+  final String networkConfirmTitle;
+  final String networkConfirmBody;
+  final String preparing;
+  final String expiresIn;
+  final String qrAnyWallet;
+  final String qrBinance;
+  final String binanceHint;
+  final String qrCaption;
+  final String assetLabel;
+  final String selectAssetSheet;
+  final String selectNetworkSheet;
+  final String networkHint;
+  final String sendExactly;
+  final String partialNotice;
+  final String onlyNetworkWarning;
+  final String checkingExpiry;
+  final String expiredPartial;
+  final String leaveTitle;
+  final String leaveBody;
+  final String leavePartialBody;
+  final String leaveConfirm;
+  final String leaveStay;
+  final String changeMethodError;
 }
 
 class DictionaryModalSandboxActions {
