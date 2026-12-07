@@ -13,6 +13,8 @@
 - The success result shows directly, without the fake "processing" step.
 - Texts aligned with Nexora POS: an expired payment is titled "Time to pay ran out" (it said "Payment Error"), and the partial payment card says "Received" / "Left to pay".
 - The asset and network selectors and their lists show the catalog icons, and the sandbox fallback catalog now has placeholder icons.
+- The "Any wallet" / "Binance" switch shows a QR glyph and the Binance logo, as in Nexora POS.
+- The close button stays visible at the top while the modal content scrolls.
 - If the first deposit address can't be requested, the modal says so with a retry; if changing the method fails, the previous QR stays.
 
 `core` adds `PaymentMethods`, `paymentAmountsFrom`, `remainingOf`, `atLeast` and the `checkout` texts. `ModalStep` gains `PREPARING`; `SELECT_ASSET` and `SELECT_NETWORK` are deprecated.

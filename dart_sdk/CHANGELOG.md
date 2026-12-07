@@ -54,3 +54,6 @@
 *   **Leaving asks first**: closing (X, Esc, back, barrier) while the QR is up asks "Leave the payment?"; with a partial payment it also shows the payment code, copyable. No confirmation before the QR or after the result.
 *   **No more fake "Processing"**: a confirmed payment goes straight to the success result (the 2-second processing screen is removed).
 *   **Bug Fix**: the notice dialog no longer overflows on short screens; its content shrinks and scrolls.
+*   **Catalog icons**: the asset and network selectors on the QR screen and their change lists show the icons the catalog sends (hidden if one fails to load). New `CatalogIcon` widget, which also takes `data:` URIs. The sandbox fallback catalog now has small embedded placeholder icons for USDT, Ethereum and NEAR, so the offline demo shows them too (and the QR center shows the network icon instead of the Nexora mark).
+*   **QR format switch icons**: "Any wallet" shows a QR glyph and "Binance" the Binance logo (`BinanceMark`, painted with no new dependency), as in Nexora POS.
+*   **Texts as in Nexora POS**: an expired payment is titled "Time to pay ran out" / "El tiempo para pagar terminó" with a timer icon (it said "Payment Error"), and the partial payment card says "Received" / "Left to pay" ("Recibido" / "Falta por pagar") instead of "Paid" / "Remaining to pay".
