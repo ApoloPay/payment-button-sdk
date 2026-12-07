@@ -25,7 +25,8 @@ export class SocketService {
 
     this.sessionOptions = session;
 
-    if (this.socket && this.socket.connected) return this.disconnect();
+    // Already listening for this session: keep that socket.
+    if (this.socket && this.socket.connected) return;
 
     this.socket = io(this.client.getSocketUrl(), {
       extraHeaders: {

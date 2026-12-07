@@ -5,6 +5,7 @@ export * from "./types/client-response";
 export * from "./types/network";
 export * from "./types/modal-step";
 export * from "./types/payment-client-types";
+export * from "./types/payment-method";
 export * from "./i18n";
 export * from "./i18n/types";
 export { generateQrCodeDataUri } from "./utils/qr-code";

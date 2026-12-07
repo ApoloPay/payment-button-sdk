@@ -45,7 +45,7 @@ export const en: Dictionary = {
       noReloadPageTitle: 'Please do not <span style="color: var(--apolo-accent)">reload the page!</span>',
       noReloadPageSubTitle: 'The screen will update when you confirm your payment',
       selectNetworkLater: 'You will be able to select your preferred network later',
-      disclaimerTitle: 'Disclaimer',
+      disclaimerTitle: 'Terms and Conditions',
       disclaimerSubtitle: 'By using Nexora to process your payment in cryptocurrencies, you accept the following operating conditions:',
       disclaimerBody: `
         <strong>1. Role of Nexora:</strong> We are exclusively a technological payment gateway.
@@ -82,6 +82,34 @@ export const en: Dictionary = {
       qrInfo: 'You are using <strong>test data</strong>. To simulate the payment result, press the <strong>Simulate payment</strong> button below.',
       qrPlaceholder: 'Test QR (sandbox mode) - Display only, does not contain real payment data.',
       simulateButton: 'Simulate payment'
+    },
+    checkout: {
+      networkConfirmTitle: "Confirm the network",
+      networkConfirmBody: "You'll pay with <strong>{symbol}</strong> on the <strong>{network}</strong> network. Send from a wallet on that same network: funds sent on another one are lost.",
+      preparing: "Preparing the payment code",
+      expiresIn: "Expires in {time}",
+      qrAnyWallet: "Any wallet",
+      qrBinance: "Binance",
+      binanceHint: "Scan it from the Binance app and check that the network and amount match before sending.",
+      qrCaption: "{amount} on {network}",
+      assetLabel: "Coin",
+      selectAssetSheet: "Which coin will you pay with?",
+      selectNetworkSheet: "Choose the {symbol} network",
+      networkHint: "Use the same network you'll send from. Funds sent on another network are lost.",
+      sendExactly: "Send exactly",
+      partialNotice: "We received a partial payment. Send the rest to the same address.",
+      onlyNetworkWarning: "Send only <strong>{symbol}</strong> on the <strong>{network}</strong> network. Any other asset or network is lost.",
+      checkingExpiry: "Time's up. We're checking whether your payment arrived…",
+      expiredPartial: "We received {paid} of {due}. Contact Nexora support with this payment code to resolve the incomplete payment:",
+      leaveTitle: "Leave the payment?",
+      leaveBody: "If you already sent the funds, wait for the confirmation before leaving.",
+      leavePartialBody: "We already received part of the payment. If you leave, you won't see its status here anymore. Keep the payment code:",
+      leaveConfirm: "Leave",
+      leaveStay: "Keep paying",
+      changeMethodError: "We couldn't change the payment method. You're still paying with the previous one.",
+      paidLabel: "Received",
+      remainingLabel: "Left to pay",
+      expiredTitle: "Time to pay ran out"
     }
   },
   successes: {
@@ -96,7 +124,7 @@ export const en: Dictionary = {
     connectError: 'Connection error in real time.',
     socketConnectionError: 'Connection error in socket.',
     dataLoadError: 'Could not load payment options.',
-    qrFetchError: 'Failed to get payment details.',
+    qrFetchError: "We couldn't prepare the payment. Check your connection and try again, or pick another network.",
     paymentProcessNotAvailable: 'The payment process is not available.',
     getAssetsError: 'Failed to get assets.',
     unknownError: 'An unexpected error occurred.',

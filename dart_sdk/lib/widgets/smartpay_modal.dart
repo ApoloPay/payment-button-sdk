@@ -1,26 +1,41 @@
 import 'dart:async';
 import 'dart:math';
-import 'package:nexora_smartpay_sdk/utils/amount_formatter.dart';
-import 'package:nexora_smartpay_sdk/utils/build_rich_text.dart';
-import 'package:nexora_smartpay_sdk/widgets/Info_modal.dart';
-import 'package:nexora_smartpay_sdk/widgets/scrollbar.dart';
+
 import 'package:flutter/material.dart';
-import 'package:nexora_smartpay_sdk/utils/nexora_style.dart';
 import 'package:flutter/services.dart';
+import 'package:nexora_smartpay_sdk/assets/nexora_mark.dart';
 import 'package:nexora_smartpay_sdk/i18n/i18n.dart';
-import 'package:nexora_smartpay_sdk/models/client_response.dart';
 import 'package:nexora_smartpay_sdk/models/asset.dart';
+import 'package:nexora_smartpay_sdk/models/client_response.dart';
 import 'package:nexora_smartpay_sdk/models/network.dart';
 import 'package:nexora_smartpay_sdk/models/smartpay_models.dart';
+import 'package:nexora_smartpay_sdk/utils/amount_formatter.dart';
+import 'package:nexora_smartpay_sdk/utils/build_rich_text.dart';
+import 'package:nexora_smartpay_sdk/utils/nexora_style.dart';
+import 'package:nexora_smartpay_sdk/widgets/info_modal.dart';
+import 'package:nexora_smartpay_sdk/widgets/checkout/binance_mark.dart';
+import 'package:nexora_smartpay_sdk/widgets/checkout/catalog_icon.dart';
+import 'package:nexora_smartpay_sdk/widgets/checkout/payment_method.dart';
+import 'package:nexora_smartpay_sdk/widgets/scrollbar.dart';
 import 'package:qr_flutter/qr_flutter.dart';
-import 'package:nexora_smartpay_sdk/assets/nexora_mark.dart';
 import 'package:url_launcher/url_launcher.dart';
+
 import '../services/smartpay_service.dart';
 
-enum ModalStep { selectAsset, selectNetwork, showQr, processing, result }
+/// Where the modal is (docs/CHECKOUT_FLOW.md): preparing the first QR (the
+/// catalog, the notice, the deposit address), paying it, and the result.
+enum _Step { preparing, qr, result }
 
 enum SandboxOutcome { success, partial, error, expired }
 
+enum _QrFormat { anyWallet, binance }
+
+/// The SmartPay payment modal, following the common QR checkout shared with
+/// Nexora POS (nexora_smartpay_sdk docs/CHECKOUT_FLOW.md): straight to the QR
+/// with USDT on Ethereum, the asset and network changed from the QR screen,
+/// one blocking notice before the deposit address is requested (the backend
+/// starts the countdown then), and a confirmation before leaving a payment in
+/// progress.
 class SmartPayModal extends StatefulWidget {
   final SmartPayOptions options;
   final I18nLocale? locale;
@@ -36,6 +51,11 @@ class SmartPayModal extends StatefulWidget {
     this.onExpired,
     this.onDismissed,
   });
+
+  /// How long the modal keeps listening for the payment after the countdown
+  /// ends, with the QR hidden, before calling it expired: a payment sent in
+  /// the last seconds may still be confirming (section 4).
+  static const expiryGrace = Duration(seconds: 30);
 
   static Future<void> show(
     BuildContext context,
@@ -82,222 +102,421 @@ class SmartPayModal extends StatefulWidget {
   State<SmartPayModal> createState() => _SmartPayModalState();
 }
 
-class _SmartPayModalState extends State<SmartPayModal>
-    with SingleTickerProviderStateMixin {
-  final scrollControllerAssets = ScrollController();
-  final scrollControllerNetworks = ScrollController();
-  final scrollControllerQr = ScrollController();
+class _SmartPayModalState extends State<SmartPayModal> {
+  final _scrollController = ScrollController();
 
   late SmartPayService _service;
-  ModalStep _currentStep = ModalStep.selectAsset;
-  bool _isLoading = true;
+  _Step _step = _Step.preparing;
+
+  bool _loadingCatalog = true;
   List<Asset> _assets = [];
-  Asset? _selectedAsset;
-  Network? _selectedNetwork;
+  Asset? _asset;
+  Network? _network;
+
   QrResponseData? _qrData;
+  PaymentAmounts? _amounts;
+
+  /// The latest partial payment, reported as `onPartialPayment` on close if
+  /// the payment didn't finish.
+  ClientResponse<PartialPaymentResponseData>? _lastPartial;
+
+  /// Success or error: the payment is over, later events are ignored.
   ClientResponseBase? _finalResult;
+
+  /// The first deposit address couldn't be requested: shown with a retry.
+  String? _prepareError;
+
+  /// Changing the asset or network failed: the previous QR stays.
+  String? _methodError;
+  bool _changingMethod = false;
+
+  /// The countdown ended and the modal waits [SmartPayModal.expiryGrace]
+  /// for a last-second payment, with the QR hidden.
+  bool _checkingExpiry = false;
+
+  _QrFormat _qrFormat = _QrFormat.anyWallet;
+  String? _copied;
+
   Timer? _timer;
-  bool _isCopied = false;
-  final StreamController<String> _timerController =
-      StreamController<String>.broadcast();
+  Timer? _expiryTimer;
+  final _remaining = StreamController<Duration>.broadcast();
+
+  bool get _isSandbox => widget.options.client.isSandbox;
+
+  /// Expired after part of the payment arrived: the result shows the code
+  /// the buyer gives support.
+  bool get _expiredWithPayment =>
+      _finalResult is ClientError &&
+      _finalResult!.code == ClientCode.paymentTimeout &&
+      (_amounts?.hasPayment ?? false);
+  bool get _isFinal => _finalResult != null;
+
+  /// The buyer may be sending funds: leaving asks first.
+  bool get _paymentInProgress => _step == _Step.qr && !_isFinal;
+
+  bool get _canChangeMethod =>
+      _step == _Step.qr &&
+      !_isFinal &&
+      !_checkingExpiry &&
+      !_changingMethod &&
+      !(_amounts?.hasPayment ?? false);
 
   @override
   void initState() {
     super.initState();
     _initService();
-    _loadAssets();
+    _start();
+  }
+
+  @override
+  void didUpdateWidget(covariant SmartPayModal oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // A new process starts over: nothing of the previous QR or result
+    // (e.g. a sandbox partial payment) applies to it.
+    if (oldWidget.options.processId != widget.options.processId) {
+      _stopTimers();
+      _service.disconnectWebSocket();
+      _step = _Step.preparing;
+      _asset = null;
+      _network = null;
+      _qrData = null;
+      _amounts = null;
+      _lastPartial = null;
+      _finalResult = null;
+      _prepareError = null;
+      _methodError = null;
+      _checkingExpiry = false;
+      _qrFormat = _QrFormat.anyWallet;
+      _initService();
+      if (mounted) setState(() {});
+      _start();
+    }
+  }
+
+  @override
+  void dispose() {
+    _stopTimers();
+    _remaining.close();
+    _service.disconnectWebSocket();
+    _scrollController.dispose();
+    super.dispose();
   }
 
   void _initService() {
     _service = SmartPayService(SmartPayOptions(
       client: widget.options.client,
       processId: widget.options.processId,
-      onSuccess: (res) {
-        _currentStep = ModalStep.processing;
-        if (mounted) setState(() {});
-
-        Future.delayed(const Duration(seconds: 2), () {
-          _finalResult = res;
-          _currentStep = ModalStep.result;
-          if (mounted) setState(() {});
-        });
-      },
-      onPartialPayment: (res) {
-        _finalResult = res;
-        _currentStep = ModalStep.showQr;
-        if (mounted) setState(() {});
-      },
-      onError: (err) {
-        _finalResult = err;
-        _currentStep = ModalStep.result;
-        if (mounted) setState(() {});
-      },
+      onSuccess: _finish,
+      onPartialPayment: _onPartialPayment,
+      onError: _finish,
     ));
   }
 
-  @override
-  void didUpdateWidget(covariant SmartPayModal oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    // A new process means the previous QR/simulated result (e.g. a sandbox
-    // partial payment) no longer applies — clear it before loading the next one.
-    if (oldWidget.options.processId != widget.options.processId) {
-      _timer?.cancel();
-      _service.disconnectWebSocket();
-      _currentStep = ModalStep.selectAsset;
-      _isLoading = true;
-      _selectedAsset = null;
-      _selectedNetwork = null;
-      _qrData = null;
-      _finalResult = null;
-      _isCopied = false;
-      _initService();
-      if (mounted) setState(() {});
-      _loadAssets();
+  // --- Flow --------------------------------------------------------------
+
+  /// Catalog → default method → notice → first deposit address.
+  Future<void> _start() async {
+    await _loadAssets();
+    if (!mounted || _assets.isEmpty) return;
+
+    final asset = PaymentMethods.defaultAsset(_assets);
+    final network = asset == null ? null : PaymentMethods.networkFor(asset);
+    if (asset == null || network == null) return;
+    setState(() {
+      _asset = asset;
+      _network = network;
+    });
+
+    if (!await _acknowledge(asset, network)) {
+      if (mounted) Navigator.pop(context); // reported as dismissed
+      return;
     }
+    await _openDeposit(changing: false);
   }
 
-  /// A failure (timeout, host down) leaves [_assets] empty, and the first
-  /// step then shows the error with a retry (see [_buildCatalogError]).
+  /// A failure (timeout, host down) leaves [_assets] empty, and the
+  /// preparing step then shows the error with a retry.
   Future<void> _loadAssets() async {
-    if (mounted && !_isLoading) setState(() => _isLoading = true);
+    setState(() => _loadingCatalog = true);
     try {
-      final assets = await _service.getAssets();
-      _assets = assets;
+      _assets = await _service.getAssets();
     } catch (err) {
       debugPrint('Error loading assets: $err');
+      _assets = [];
     }
-    _isLoading = false;
-    if (mounted) setState(() {});
+    if (mounted) setState(() => _loadingCatalog = false);
   }
 
-  Widget _buildCatalogError() {
-    return Column(
-      children: [
-        _buildStepTitleAndSubtitle(
-          title: I18n.t.modal.titles.selectAsset,
-          subtitle: I18n.t.errors.dataLoadError,
-        ),
-        const SizedBox(height: 16),
-        SizedBox(
-          width: 350,
-          child: ElevatedButton(
-            onPressed: _loadAssets,
-            style: ElevatedButton.styleFrom(
-              backgroundColor: NexoraStyle.black,
-              foregroundColor: Colors.white,
-              shape: NexoraStyle.buttonShape,
-              padding: const EdgeInsets.symmetric(horizontal: 24),
-            ),
-            child: Text(I18n.t.modal.actions.retry),
+  /// The one blocking notice: the terms and the network about to be used,
+  /// before requesting the address (the countdown starts then).
+  Future<bool> _acknowledge(Asset asset, Network network) async {
+    final accepted = await InfoModal.show(
+      context,
+      title: I18n.t.modal.info.disclaimerTitle,
+      subtitle: I18n.t.modal.info.disclaimerSubtitle,
+      content: (context, style) => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          buildRichText(I18n.t.modal.info.disclaimerBody, baseStyle: style),
+          const SizedBox(height: 16),
+          buildRichText(
+            I18n.interpolate(I18n.t.modal.checkout.networkConfirmBody, {
+              'symbol': asset.symbol,
+              'network': network.name,
+            }),
+            baseStyle: style,
           ),
-        ),
-      ],
+        ],
+      ),
     );
+    return accepted == true;
   }
 
-  void _startTimer(int expiresAtMs) {
-    _timer?.cancel();
+  /// Requests the deposit address of the current method. [changing]: from
+  /// the QR screen, where a failure keeps the previous QR.
+  Future<void> _openDeposit({
+    required bool changing,
+    Asset? previousAsset,
+    Network? previousNetwork,
+  }) async {
+    final asset = _asset, network = _network;
+    if (asset == null || network == null) return;
 
-    _updateTimerStream(expiresAtMs);
-
-    _timer = Timer.periodic(const Duration(seconds: 1), (timer) {
-      _updateTimerStream(expiresAtMs);
+    setState(() {
+      if (changing) {
+        _changingMethod = true;
+        _methodError = null;
+      } else {
+        _step = _Step.preparing;
+        _prepareError = null;
+      }
     });
+
+    try {
+      final qrData = await _service.fetchQrCodeDetails(
+        assetId: asset.id,
+        networkId: network.id,
+      );
+      if (!mounted || _isFinal) return;
+      setState(() {
+        _qrData = qrData;
+        _amounts = PaymentAmounts.from(qrData);
+        _step = _Step.qr;
+        _changingMethod = false;
+        _checkingExpiry = false;
+      });
+      _startTimer(qrData.expiresAtMs);
+    } catch (err) {
+      debugPrint('Error fetching QR details: $err');
+      if (!mounted) return;
+
+      if (err is ClientError &&
+          err.code == ClientCode.paymentProcessNotAvailable) {
+        _finish(err);
+        return;
+      }
+
+      final message = err is ClientError && err.message.isNotEmpty
+          ? err.message
+          : I18n.t.errors.qrFetchError;
+      setState(() {
+        if (changing) {
+          // The previous address is still valid: keep paying it.
+          _asset = previousAsset ?? _asset;
+          _network = previousNetwork ?? _network;
+          _changingMethod = false;
+          _methodError = I18n.t.modal.checkout.changeMethodError;
+        } else {
+          _prepareError = message;
+        }
+      });
+    }
   }
 
-  void _updateTimerStream(int expiresAtMs) {
-    final now = DateTime.now().millisecondsSinceEpoch;
-    final distance = expiresAtMs - now;
-
-    if (distance <= 0) {
-      _handleTimerExpired();
+  Future<void> _changeMethod(Asset asset, Network network) async {
+    final previousAsset = _asset, previousNetwork = _network;
+    if (asset.id == previousAsset?.id && network.id == previousNetwork?.id) {
       return;
     }
 
-    final minutes = distance ~/ 60000;
-    final seconds = (distance % 60000) ~/ 1000;
+    // Only a different network can lose funds: confirm it before the new
+    // address (and its countdown) is requested.
+    final sameNetwork =
+        network.network.toLowerCase() == previousNetwork?.network.toLowerCase();
+    if (!sameNetwork) {
+      final accepted = await InfoModal.show(
+        context,
+        title: I18n.t.modal.checkout.networkConfirmTitle,
+        content: (context, style) => buildRichText(
+          I18n.interpolate(I18n.t.modal.checkout.networkConfirmBody, {
+            'symbol': asset.symbol,
+            'network': network.name,
+          }),
+          baseStyle: style,
+        ),
+      );
+      if (accepted != true || !mounted) return;
+    }
 
-    final minLabel = I18n.t.modal.labels.minutes;
-    final secLabel = I18n.t.modal.labels.seconds;
-
-    final m = minutes.toString().padLeft(2, '0');
-    final s = seconds.toString().padLeft(2, '0');
-
-    _timerController.add('$m $minLabel : $s $secLabel');
-  }
-
-  @override
-  void dispose() {
-    _timer?.cancel();
-    _timerController.close();
-    _service.disconnectWebSocket();
-    super.dispose();
-  }
-
-  void _handleTimerExpired() {
-    final minLabel = I18n.t.modal.labels.minutes;
-    final secLabel = I18n.t.modal.labels.seconds;
-
-    _timer?.cancel();
-    _timerController.add('00 $minLabel : 00 $secLabel');
-
-    _currentStep = ModalStep.result;
-    _finalResult = ClientError(
-      code: ClientCode.paymentTimeout,
-      message: I18n.t.errors.timeout,
+    setState(() {
+      _asset = asset;
+      _network = network;
+    });
+    await _openDeposit(
+      changing: true,
+      previousAsset: previousAsset,
+      previousNetwork: previousNetwork,
     );
+  }
+
+  void _onPartialPayment(ClientResponse<PartialPaymentResponseData> res) {
+    final qrData = _qrData;
+    if (_isFinal || qrData == null) return;
+    _lastPartial = res;
+    final amounts = PaymentAmounts.from(qrData, partial: res.result);
+    if (mounted) setState(() => _amounts = amounts.atLeast(_amounts));
+  }
+
+  /// Success or error (socket, payment not available, simulated or
+  /// expired): the payment is over.
+  void _finish(ClientResponseBase result) {
+    if (_isFinal) return;
+    _stopTimers();
+    _finalResult = result;
+    _step = _Step.result;
     if (mounted) setState(() {});
   }
 
-  bool get _isSandbox => widget.options.client.isSandbox;
+  // --- Countdown and expiry ----------------------------------------------
+
+  void _startTimer(int expiresAtMs) {
+    _stopTimers();
+    void tick() {
+      final left = Duration(
+        milliseconds: expiresAtMs - DateTime.now().millisecondsSinceEpoch,
+      );
+      if (left <= Duration.zero) {
+        _remaining.add(Duration.zero);
+        _onCountdownFinished();
+        return;
+      }
+      _remaining.add(left);
+    }
+
+    tick();
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) => tick());
+  }
+
+  void _stopTimers() {
+    _timer?.cancel();
+    _timer = null;
+    _expiryTimer?.cancel();
+    _expiryTimer = null;
+  }
+
+  void _onCountdownFinished() {
+    _timer?.cancel();
+    if (_isFinal || _checkingExpiry) return;
+    setState(() => _checkingExpiry = true);
+    _expiryTimer = Timer(SmartPayModal.expiryGrace, _expire);
+  }
+
+  void _expire() {
+    if (_isFinal) return;
+    final amounts = _amounts;
+    _finish(ClientError(
+      code: ClientCode.paymentTimeout,
+      message: amounts != null && amounts.hasPayment
+          ? I18n.interpolate(I18n.t.modal.checkout.expiredPartial, {
+              'paid': _formatAmount(amounts.paid),
+              'due': _formatAmount(amounts.total),
+            })
+          : I18n.t.errors.timeout,
+    ));
+  }
+
+  // --- Leaving ------------------------------------------------------------
+
+  void _onPopInvoked(bool didPop, dynamic _) {
+    if (!didPop) {
+      _confirmLeave();
+      return;
+    }
+
+    final result = _finalResult;
+    if (result is ClientResponse) {
+      widget.options.onSuccess?.call(result as ClientResponse<QrResponseData>);
+    } else if (result is ClientError) {
+      if (result.code == ClientCode.paymentTimeout) {
+        widget.onExpired?.call(result);
+      } else {
+        widget.options.onError?.call(result);
+      }
+    } else if (_lastPartial case final partial?) {
+      widget.options.onPartialPayment?.call(partial);
+    } else {
+      widget.onDismissed?.call();
+    }
+  }
+
+  /// Leaving a payment in progress asks first (section 6). No PIN: this is
+  /// the buyer.
+  Future<void> _confirmLeave() async {
+    final hasPayment = _amounts?.hasPayment ?? false;
+    final leave = await showDialog<bool>(
+      context: context,
+      builder: (context) => _LeaveDialog(
+        body: hasPayment
+            ? I18n.t.modal.checkout.leavePartialBody
+            : I18n.t.modal.checkout.leaveBody,
+        // With money received, the buyer needs the code to ask support.
+        paymentCode: hasPayment ? widget.options.processId : null,
+      ),
+    );
+    if (leave == true && mounted) {
+      setState(() => _leaving = true);
+      Navigator.pop(context);
+    }
+  }
+
+  /// Set once the buyer confirmed leaving, so that pop goes through.
+  bool _leaving = false;
+
+  // --- Sandbox ------------------------------------------------------------
 
   void _simulateOutcome(SandboxOutcome outcome) {
     Navigator.pop(context); // close the sandbox picker sheet
 
     switch (outcome) {
       case SandboxOutcome.success:
-        setState(() => _currentStep = ModalStep.processing);
-        Future.delayed(const Duration(seconds: 2), () {
-          _finalResult = ClientResponse<QrResponseData>(
-            code: ClientCode.paymentSuccess,
-            message: I18n.t.successes.success,
-            result: _qrData,
-          );
-          _currentStep = ModalStep.result;
-          if (mounted) setState(() {});
-        });
-        break;
-
+        _finish(ClientResponse<QrResponseData>(
+          code: ClientCode.paymentSuccess,
+          message: I18n.t.successes.success,
+          result: _qrData,
+        ));
       case SandboxOutcome.partial:
         final num total = _qrData?.amount ?? 0;
-        _finalResult = ClientResponse<PartialPaymentResponseData>(
+        // 40% more on every tap, never the whole amount.
+        final paid = min((_amounts?.paid ?? 0) + total * 0.4, total * 0.8);
+        _onPartialPayment(ClientResponse<PartialPaymentResponseData>(
           code: ClientCode.paymentPartial,
           message: I18n.t.modal.sandbox.partialMessage,
           result: PartialPaymentResponseData(
             id: _qrData?.id ?? '',
-            network: _selectedNetwork?.network ?? '',
-            asset: _selectedAsset?.symbol ?? '',
+            network: _network?.network ?? '',
+            asset: _asset?.symbol ?? '',
             amount: total,
-            amountPaid: total * 0.4,
+            amountPaid: paid,
             status: 'pending',
           ),
-        );
-        _currentStep = ModalStep.showQr;
-        if (mounted) setState(() {});
-        break;
-
+        ));
       case SandboxOutcome.error:
-        _finalResult = ClientError(
+        _finish(ClientError(
           code: ClientCode.paymentFailed,
           message: I18n.t.errors.sandboxSimulatedError,
-        );
-        _currentStep = ModalStep.result;
-        if (mounted) setState(() {});
-        break;
-
+        ));
       case SandboxOutcome.expired:
-        _handleTimerExpired();
-        break;
+        _expire();
     }
   }
 
@@ -309,19 +528,18 @@ class _SmartPayModalState extends State<SmartPayModal>
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       builder: (context) {
-        Widget buildOption(String label, SandboxOutcome outcome) {
-          return ListTile(
-            title: Text(
-              label,
-              style: const TextStyle(
-                color: NexoraStyle.black,
-                fontWeight: FontWeight.w600,
+        Widget option(String label, SandboxOutcome outcome) => ListTile(
+              title: Text(
+                label,
+                style: const TextStyle(
+                  color: NexoraStyle.black,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
-            ),
-            onTap: () => _simulateOutcome(outcome),
-          );
-        }
+              onTap: () => _simulateOutcome(outcome),
+            );
 
+        final actions = I18n.t.modal.sandbox.actions;
         return SafeArea(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -337,14 +555,10 @@ class _SmartPayModalState extends State<SmartPayModal>
                   ),
                 ),
               ),
-              buildOption(
-                  I18n.t.modal.sandbox.actions.success, SandboxOutcome.success),
-              buildOption(
-                  I18n.t.modal.sandbox.actions.partial, SandboxOutcome.partial),
-              buildOption(
-                  I18n.t.modal.sandbox.actions.error, SandboxOutcome.error),
-              buildOption(
-                  I18n.t.modal.sandbox.actions.expired, SandboxOutcome.expired),
+              option(actions.success, SandboxOutcome.success),
+              option(actions.partial, SandboxOutcome.partial),
+              option(actions.error, SandboxOutcome.error),
+              option(actions.expired, SandboxOutcome.expired),
               const SizedBox(height: 8),
             ],
           ),
@@ -353,215 +567,51 @@ class _SmartPayModalState extends State<SmartPayModal>
     );
   }
 
-  Widget _buildSandboxBadge() {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-      decoration: BoxDecoration(
-        color: NexoraStyle.cloud,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: NexoraStyle.black),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.1),
-            blurRadius: 4,
-            offset: const Offset(0, 2),
-          ),
-        ],
-      ),
-      child: Text(
-        I18n.t.modal.sandbox.badge,
-        style: const TextStyle(
-          color: NexoraStyle.black,
-          fontWeight: FontWeight.bold,
-          fontSize: 12,
-        ),
-      ),
-    );
-  }
+  // --- Helpers ------------------------------------------------------------
 
-  Widget _buildSandboxInfoBanner() {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: NexoraStyle.cloud,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: NexoraStyle.black),
-      ),
-      child: _buildRichText(
-        I18n.t.modal.sandbox.qrInfo,
-        textAlign: TextAlign.center,
-        baseStyle: const TextStyle(
-          color: NexoraStyle.carbon,
-          fontSize: 13,
-          fontWeight: FontWeight.w600,
-        ),
-      ),
-    );
-  }
-
-  Widget _buildSimulatePaymentButton() {
-    return Container(
-      margin: const EdgeInsets.only(bottom: 16),
-      width: double.infinity,
-      child: ElevatedButton(
-        onPressed: _showSandboxSheet,
-        style: ElevatedButton.styleFrom(
-          backgroundColor: NexoraStyle.black,
-          foregroundColor: Colors.white,
-          shape: NexoraStyle.buttonShape,
-          padding: const EdgeInsets.symmetric(horizontal: 24),
-        ),
-        child: Text(I18n.t.modal.sandbox.simulateButton),
-      ),
-    );
-  }
-
-  void onPopInvokedWithResult(bool didPop, dynamic result) {
-    if (!didPop) return;
-
-    if (_finalResult is ClientResponse) {
-      switch (_finalResult?.code) {
-        case ClientCode.paymentPartial:
-          widget.options.onPartialPayment?.call(
-            _finalResult as ClientResponse<PartialPaymentResponseData>,
-          );
-          break;
-
-        default:
-          widget.options.onSuccess?.call(
-            _finalResult as ClientResponse<QrResponseData>,
-          );
-          break;
-      }
-    } else if (_finalResult is ClientError) {
-      switch (_finalResult?.code) {
-        case ClientCode.paymentTimeout:
-          widget.onExpired?.call(_finalResult as ClientError);
-          break;
-
-        default:
-          widget.options.onError?.call(_finalResult as ClientError);
-          break;
-      }
-    } else {
-      widget.onDismissed?.call();
-    }
-  }
-
-  Future<void> handleSelectNetwork(Network network) async {
-    if (!network.isApoloPay) {
-      final response = await InfoModal.show(
-        context,
-        title: I18n.t.modal.info.disclaimerTitle,
-        content: (context, style) {
-          return buildRichText(
-            I18n.t.modal.info.disclaimerConfirmation,
-            baseStyle: style,
-          );
-        },
+  String _formatAmount(num value) => amountFormatter(
+        value,
+        symbol: _asset?.symbol,
+        locale: widget.locale,
       );
-      if (response != true) return;
-    }
 
-    setState(() => _isLoading = true);
+  /// The amount as a wallet expects it when pasted: plain decimals, no
+  /// symbol or thousands separator.
+  static String _plainAmount(double value) {
+    final fixed = value.toStringAsFixed(8);
+    return fixed.contains('.')
+        ? fixed.replaceFirst(RegExp(r'\.?0+$'), '')
+        : fixed;
+  }
 
-    try {
-      final qrData = await _service.fetchQrCodeDetails(
-        assetId: _selectedAsset!.id,
-        networkId: network.id,
-      );
-      _qrData = qrData;
-      // A fresh QR means any previous simulated/socket result (e.g. a sandbox
-      // partial payment) no longer applies to this process.
-      _finalResult = null;
-      _selectedNetwork = network;
-      _currentStep = ModalStep.showQr;
-      _isLoading = false;
-
-      if (mounted) setState(() {});
-      _startTimer(qrData.expiresAtMs);
-    } on ClientError catch (err) {
-      if (err.code == ClientCode.paymentProcessNotAvailable) {
-        _finalResult = err;
-        _currentStep = ModalStep.result;
-        _isLoading = false;
-        if (mounted) setState(() {});
-        return;
-      }
-
-      debugPrint('Error fetching QR details: ${err.message}');
-
-      _isLoading = false;
-      if (mounted) setState(() {});
-    }
+  Future<void> _copy(String key, String value) async {
+    await Clipboard.setData(ClipboardData(text: value));
+    if (!mounted) return;
+    setState(() => _copied = key);
+    Future.delayed(const Duration(seconds: 2), () {
+      if (mounted && _copied == key) setState(() => _copied = null);
+    });
   }
 
   Future<void> _handlePayFromDevice() async {
     final targetUrl = _qrData?.paymentUrl;
-
     if (targetUrl == null) return;
-
-    final uri = Uri.parse(targetUrl);
     try {
-      await launchUrl(uri);
+      await launchUrl(Uri.parse(targetUrl));
     } catch (e) {
       debugPrint('Error launching URL: $e');
     }
   }
 
-  Widget _buildRichText(String text,
-      {TextStyle? baseStyle, TextAlign textAlign = TextAlign.start}) {
-    final List<TextSpan> spans = [];
-    final RegExp regExp = RegExp(r'(<[^>]+>|[^<]+)');
-    final Iterable<Match> matches = regExp.allMatches(text);
-
-    bool isHighlight = false;
-    bool isBold = false;
-
-    for (final match in matches) {
-      final String part = match.group(0)!;
-      if (part.startsWith('<')) {
-        final tag = part.toLowerCase();
-        if (tag.contains('highlight')) {
-          isHighlight = true;
-        } else if (tag == '</span>') {
-          isHighlight = false;
-        } else if (tag == '<strong>') {
-          isBold = true;
-        } else if (tag == '</strong>') {
-          isBold = false;
-        } else if (tag.startsWith('<br')) {
-          spans.add(const TextSpan(text: '\n'));
-        }
-      } else {
-        spans.add(TextSpan(
-          text: part,
-          style: TextStyle(
-            // Monochrome: highlights are bold in the surrounding color, so
-            // they also read on the dark banners.
-            fontWeight: isBold || isHighlight ? FontWeight.bold : null,
-          ),
-        ));
-      }
-    }
-
-    return RichText(
-      textAlign: textAlign,
-      text: TextSpan(
-        style: baseStyle ??
-            const TextStyle(color: NexoraStyle.black, fontSize: 14),
-        children: spans,
-      ),
-    );
-  }
+  // --- Build --------------------------------------------------------------
 
   @override
   Widget build(BuildContext context) {
     final bool isDesktop = MediaQuery.of(context).size.width > 880;
 
     return PopScope(
-      onPopInvokedWithResult: onPopInvokedWithResult,
+      canPop: !_paymentInProgress || _leaving,
+      onPopInvokedWithResult: _onPopInvoked,
       child: Stack(
         alignment: Alignment.topCenter,
         children: [
@@ -579,8 +629,13 @@ class _SmartPayModalState extends State<SmartPayModal>
                 child: AnimatedSwitcher(
                   duration: const Duration(milliseconds: 300),
                   child: Padding(
+                    key: ValueKey(_step),
                     padding: const EdgeInsets.symmetric(horizontal: 24),
-                    child: _buildCurrentStep(),
+                    child: switch (_step) {
+                      _Step.preparing => _buildPreparing(),
+                      _Step.qr => _buildQrStep(),
+                      _Step.result => _buildResult(),
+                    },
                   ),
                 ),
               ),
@@ -594,42 +649,24 @@ class _SmartPayModalState extends State<SmartPayModal>
   }
 
   Widget _buildHeader() {
-    return Container(
+    return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          _currentStep != ModalStep.selectAsset &&
-                  _currentStep != ModalStep.result
-              ? IconButton(
-                  icon: const Icon(Icons.arrow_back, color: NexoraStyle.gray),
-                  onPressed: () {
-                    setState(() {
-                      if (_currentStep == ModalStep.selectNetwork) {
-                        _currentStep = ModalStep.selectAsset;
-                      }
-                      if (_currentStep == ModalStep.showQr) {
-                        _currentStep = ModalStep.selectNetwork;
-                      }
-                    });
-                  },
-                )
-              : const SizedBox(width: 48),
-          IconButton(
-            icon: const Icon(Icons.close, color: NexoraStyle.gray),
-            onPressed: () => Navigator.pop(context),
-          ),
-        ],
+      child: Align(
+        alignment: Alignment.centerRight,
+        child: IconButton(
+          tooltip: I18n.t.modal.actions.close,
+          icon: const Icon(Icons.close, color: NexoraStyle.gray),
+          // maybePop: a payment in progress asks before leaving.
+          onPressed: () => Navigator.maybePop(context),
+        ),
       ),
     );
   }
 
-  Widget _buildStepTitleAndSubtitle({required String title, String? subtitle}) {
+  Widget _buildTitle({required String title, String? subtitle}) {
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.center,
       children: [
-        const SizedBox(height: 8),
-        _buildRichText(
+        buildRichText(
           title,
           baseStyle: const TextStyle(
             color: NexoraStyle.black,
@@ -651,634 +688,747 @@ class _SmartPayModalState extends State<SmartPayModal>
     );
   }
 
-  Widget _buildProcessingStep() {
-    return Column(
-      mainAxisAlignment: MainAxisAlignment.center,
-      crossAxisAlignment: CrossAxisAlignment.center,
-      children: [
-        const SizedBox(height: 20),
-        _DotsLoader(),
-        const SizedBox(height: 24),
-        _buildRichText(
-          I18n.t.modal.titles.processing,
-          baseStyle: const TextStyle(
-            color: NexoraStyle.black,
-            fontSize: 24,
-            fontWeight: FontWeight.bold,
-          ),
-          textAlign: TextAlign.center,
-        ),
-        const SizedBox(height: 24),
-        Container(
-          width: double.infinity,
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: NexoraStyle.carbon,
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: Column(children: [
-            _buildRichText(
-              I18n.t.modal.info.noReloadPageTitle,
-              textAlign: TextAlign.center,
-              baseStyle: const TextStyle(
-                  color: Colors.white,
-                  fontWeight: FontWeight.bold,
-                  fontSize: 16),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              I18n.t.modal.info.noReloadPageSubTitle,
-              textAlign: TextAlign.center,
-              style: const TextStyle(
-                  color: Colors.white,
-                  fontWeight: FontWeight.normal,
-                  fontSize: 14),
-            ),
-          ]),
-        ),
-        const SizedBox(height: 24),
-        _buildInfoField(
-          label:
-              "${I18n.t.modal.labels.amountSent} (${_selectedAsset?.symbol})",
-          value: amountFormatter(
-            _qrData?.amount,
-            symbol: _selectedAsset?.symbol,
-            locale: widget.locale,
-          ),
-        ),
-        const SizedBox(height: 20),
-      ],
-    );
-  }
-
-  Widget _buildCurrentStep() {
-    if (_isLoading) return const Center(child: CircularProgressIndicator());
-
-    switch (_currentStep) {
-      case ModalStep.selectAsset when _assets.isEmpty:
-        return _buildCatalogError();
-      case ModalStep.selectAsset:
-        return Column(
-          children: [
-            _buildStepTitleAndSubtitle(
-              title: I18n.t.modal.titles.selectAsset,
-              subtitle: I18n.t.modal.subTitles.selectAsset,
-            ),
-            Expanded(child: _buildAssetList()),
-            Padding(
-              padding: const EdgeInsets.only(top: 12, bottom: 24),
-              child: Text(
-                I18n.t.modal.info.selectNetworkLater,
-                style: const TextStyle(
-                  color: NexoraStyle.black,
-                  fontSize: 16,
-                  fontWeight: FontWeight.normal,
-                ),
-              ),
-            ),
-          ],
-        );
-      case ModalStep.selectNetwork:
-        return Column(
-          children: [
-            _buildStepTitleAndSubtitle(
-              title: I18n.t.modal.titles.selectNetwork,
-              subtitle: I18n.t.modal.subTitles.selectNetwork,
-            ),
-            Expanded(child: _buildNetworkList()),
-          ],
-        );
-      case ModalStep.showQr:
-        return Column(
-          children: [
-            _buildStepTitleAndSubtitle(
-              title: I18n.interpolate(
-                I18n.t.modal.titles.scanQr,
-                {'symbol': _selectedAsset?.symbol ?? ''},
-              ),
-              subtitle:
-                  widget.productTitle.isNotEmpty ? widget.productTitle : null,
-            ),
-            Expanded(child: _buildQrView()),
-          ],
-        );
-      case ModalStep.processing:
-        return _buildProcessingStep();
-      case ModalStep.result:
-        return _buildResult();
-    }
-  }
-
-  Widget _buildAssetList() {
-    return CustomScrollbar(
-      controller: scrollControllerAssets,
-      child: ListView.builder(
-        controller: scrollControllerAssets,
-        padding: const EdgeInsets.only(bottom: 24),
-        itemCount: _assets.length,
-        itemBuilder: (context, index) {
-          final asset = _assets[index];
-          return _buildSelectionCard(
-            title: asset.symbol,
-            subtitle: asset.name,
-            imageUrl: asset.image,
-            onTap: () {
-              setState(() {
-                _selectedAsset = asset;
-                _currentStep = ModalStep.selectNetwork;
-              });
-            },
-          );
-        },
-      ),
-    );
-  }
-
-  Widget _buildSelectionCard({
-    required String title,
-    required String subtitle,
-    required String imageUrl,
-    required VoidCallback onTap,
-  }) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(16),
-        child: Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: NexoraStyle.silver),
-            boxShadow: [
-              BoxShadow(
-                color: NexoraStyle.black.withValues(alpha: 0.04),
-                blurRadius: 10,
-                offset: const Offset(0, 4),
-              ),
-            ],
-          ),
-          child: Row(
-            children: [
-              imageUrl.isNotEmpty
-                  ? Image.network(
-                      imageUrl,
-                      width: 40,
-                      height: 40,
-                      filterQuality: FilterQuality.high,
-                      errorBuilder: (ctx, _, __) => const Icon(
-                          Icons.monetization_on,
-                          size: 40,
-                          color: NexoraStyle.black),
-                    )
-                  : const NexoraMark(size: 40),
-              const SizedBox(width: 16),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      title,
-                      style: const TextStyle(
-                        color: NexoraStyle.black,
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    if (subtitle.isNotEmpty)
-                      Text(
-                        subtitle,
-                        style: const TextStyle(
-                          color: NexoraStyle.gray,
-                          fontSize: 12,
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildNetworkList() {
-    final networks = _selectedAsset?.networks ?? [];
-    return CustomScrollbar(
-      controller: scrollControllerNetworks,
-      child: ListView.builder(
-        controller: scrollControllerNetworks,
-        padding: const EdgeInsets.only(bottom: 24),
-        itemCount: networks.length,
-        itemBuilder: (context, index) {
-          final network = networks[index];
-          return _buildSelectionCard(
-            title: network.name,
-            subtitle: '',
-            imageUrl: network.isApoloPay
-                ? ''
-                : network
-                    .image, // Empty: the card falls back to the Nexora mark
-            onTap: () => handleSelectNetwork(network),
-          );
-        },
-      ),
-    );
-  }
-
-  Widget _buildQrView() {
-    if (_qrData == null) {
-      return Center(
-        child: Text(I18n.t.modal.titles.error,
-            style: const TextStyle(color: NexoraStyle.black)),
-      );
-    }
-
-    final partialPaymentResponseData = _finalResult
-            is ClientResponse<PartialPaymentResponseData>
-        ? (_finalResult as ClientResponse<PartialPaymentResponseData>).result
-        : null;
-
-    final String symbol = _selectedAsset?.symbol ?? '';
-
-    final double currentAmountPaid =
-        (partialPaymentResponseData?.amountPaid ?? _qrData?.amountPaid ?? 0)
-            .toDouble();
-    final double remainingAmount =
-        (partialPaymentResponseData?.amount ?? _qrData?.amount ?? 0).toDouble();
-    final double remainingAmountForPay = remainingAmount - currentAmountPaid;
-
-    final warningToken =
-        I18n.interpolate(I18n.t.modal.warnings.onlyToken, {'symbol': symbol});
-
-    final int diffMs =
-        _qrData!.expiresAtMs - DateTime.now().millisecondsSinceEpoch;
-    final int minutesLeft = (diffMs / (1000 * 60)).ceil();
-    final String timeWindow = '${minutesLeft > 0 ? minutesLeft : 0} min';
-
-    final warningTimer =
-        I18n.interpolate(I18n.t.modal.warnings.timer, {'time': timeWindow});
-
-    final bool isApoloPay = _selectedNetwork?.isApoloPay ?? false;
-
-    // Widget auxiliar para las filas de balance
-    Widget buildBalanceRow(String label, String value,
-        {required bool isHighlight}) {
-      return Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Text(
-            label,
-            style: const TextStyle(color: NexoraStyle.gray, fontSize: 13),
-          ),
-          Text(
-            value,
-            style: TextStyle(
-              color: isHighlight ? NexoraStyle.black : NexoraStyle.black,
-              fontWeight: FontWeight.bold,
-              fontSize: isHighlight ? 14 : 13,
-            ),
-          ),
-        ],
-      );
-    }
-
-    return CustomScrollbar(
-      controller: scrollControllerQr,
-      child: SingleChildScrollView(
-        controller: scrollControllerQr,
-        child: Column(children: [
-          StreamBuilder<String>(
-            stream: _timerController.stream,
-            initialData: '-- min : -- seg',
-            builder: (context, snapshot) {
-              return Text(
-                snapshot.data!,
-                style: const TextStyle(
-                  color: NexoraStyle.black,
-                  fontWeight: FontWeight.bold,
-                  fontSize: 16,
-                  letterSpacing: 1.0,
-                  fontFeatures: [FontFeature.tabularFigures()],
-                ),
-              );
-            },
-          ),
-
-          // --- BALANCE CARD (PAGO PARCIAL) ---
-          if (currentAmountPaid > 0) ...[
-            const SizedBox(height: 16),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-              decoration: BoxDecoration(
-                color: NexoraStyle.cloud, // Fondo naranja muy suave
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(
-                  color: NexoraStyle.silver,
-                  width: 1,
-                ),
-              ),
-              child: Column(children: [
-                buildBalanceRow(
-                  "${I18n.t.modal.labels.paid}:",
-                  amountFormatter(
-                    currentAmountPaid,
-                    symbol: symbol,
-                    locale: widget.locale,
-                  ),
-                  isHighlight: false,
-                ),
-                const SizedBox(height: 4),
-                buildBalanceRow(
-                  "${I18n.t.modal.labels.remainingToPay}:",
-                  amountFormatter(
-                    remainingAmount,
-                    symbol: symbol,
-                    locale: widget.locale,
-                  ),
-                  isHighlight: true,
-                ),
-              ]),
-            ),
-          ],
-
-          const SizedBox(height: 16),
-          Stack(
-            clipBehavior: Clip.none,
-            alignment: Alignment.center,
-            children: [
-              Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(18),
-                  border: Border.all(color: NexoraStyle.silver),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.05),
-                      blurRadius: 15,
-                      offset: const Offset(0, 5),
-                    ),
-                  ],
-                ),
-                child: Stack(
-                  alignment: Alignment.center,
-                  children: [
-                    QrImageView(
-                      data: _isSandbox
-                          ? I18n.t.modal.sandbox.qrPlaceholder
-                          : _qrData!.address,
-                      size: 180,
-                      // H: the center logo overlay hides part of the code.
-                      errorCorrectionLevel: QrErrorCorrectLevel.H,
-                    ),
-                    Container(
-                      width: 40,
-                      height: 40,
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      padding: const EdgeInsets.all(4),
-                      child: isApoloPay
-                          ? const NexoraMark(size: 32)
-                          // Sandbox fallback networks have no image (empty).
-                          : ((_selectedNetwork?.image.isNotEmpty ?? false)
-                              ? Image.network(_selectedNetwork!.image,
-                                  filterQuality: FilterQuality.high)
-                              : const Icon(Icons.qr_code,
-                                  color: NexoraStyle.black)),
-                    ),
-                  ],
-                ),
-              ),
-              Positioned(
-                bottom: -12,
-                child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(20),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.1),
-                        blurRadius: 4,
-                        offset: const Offset(0, 2),
-                      ),
-                    ],
-                  ),
-                  child: Text(
-                    amountFormatter(
-                      remainingAmountForPay,
-                      symbol: symbol,
-                      locale: widget.locale,
-                    ),
-                    style: const TextStyle(
-                        color: NexoraStyle.black,
-                        fontSize: 16,
-                        fontWeight: FontWeight.bold),
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 32),
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: NexoraStyle.carbon,
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Column(children: [
-              _buildRichText(
-                I18n.t.modal.info.noReloadPageTitle,
-                textAlign: TextAlign.center,
-                baseStyle: const TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 16),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                I18n.t.modal.info.noReloadPageSubTitle,
-                textAlign: TextAlign.center,
-                style: const TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.normal,
-                    fontSize: 14),
-              ),
-            ]),
-          ),
-          SizedBox(height: isApoloPay ? 12 : 24),
-          if (!isApoloPay) ...[
-            _buildInfoField(
-                label: I18n.t.modal.labels.network,
-                value: _selectedNetwork?.name ?? ''),
-            _buildInfoField(
-                label: I18n.t.modal.labels.address,
-                value: _qrData!.address,
-                hasCopy: true),
-            const SizedBox(height: 12),
-          ],
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (!isApoloPay && !_isSandbox) ...[
-                _buildWarningItem(I18n.t.modal.warnings.networkMatch),
-                _buildWarningItem(I18n.t.modal.warnings.noNFT),
-                _buildWarningItem(warningToken),
-              ],
-              const SizedBox(height: 12),
-              _buildRichText(warningTimer,
-                  baseStyle:
-                      const TextStyle(color: NexoraStyle.black, fontSize: 12)),
-            ],
-          ),
-          const SizedBox(height: 24),
-          if (_isSandbox)
-            _buildSandboxInfoBanner()
-          else if (isApoloPay)
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: NexoraStyle.carbon,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: _buildRichText(
-                I18n.t.modal.actions.scanApp,
-                textAlign: TextAlign.center,
-                baseStyle: const TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.normal,
-                    fontSize: 14),
-              ),
-            ),
-          if (_isSandbox) ...[
-            const SizedBox(height: 16),
-            _buildSimulatePaymentButton(),
-          ] else if (_qrData?.paymentUrl != null) ...[
-            const SizedBox(height: 16),
-            _buildPayFromDeviceButton(),
-          ],
-        ]),
-      ),
-    );
-  }
-
-  Widget _buildPayFromDeviceButton() {
-    return Container(
-      margin: const EdgeInsets.only(bottom: 16),
+  Widget _primaryButton(String label, VoidCallback onPressed) {
+    return SizedBox(
       width: double.infinity,
       child: ElevatedButton(
-        onPressed: _handlePayFromDevice,
+        onPressed: onPressed,
         style: ElevatedButton.styleFrom(
           backgroundColor: NexoraStyle.black,
           foregroundColor: Colors.white,
           shape: NexoraStyle.buttonShape,
-          padding: const EdgeInsets.symmetric(horizontal: 24),
+          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
         ),
-        child: Text(I18n.t.modal.actions.payFromDevice),
+        child: Text(label),
+      ),
+    );
+  }
+
+  Widget _buildPreparing() {
+    if (_loadingCatalog) {
+      return const Center(child: CircularProgressIndicator());
+    }
+
+    if (_assets.isEmpty) {
+      return Column(children: [
+        _buildTitle(
+          title: I18n.t.modal.titles.selectAsset,
+          subtitle: I18n.t.errors.dataLoadError,
+        ),
+        _primaryButton(I18n.t.modal.actions.retry, _start),
+      ]);
+    }
+
+    if (_prepareError case final error?) {
+      return Column(children: [
+        _buildTitle(title: I18n.t.modal.titles.error, subtitle: error),
+        _primaryButton(
+          I18n.t.modal.actions.retry,
+          () => _openDeposit(changing: false),
+        ),
+      ]);
+    }
+
+    return Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const CircularProgressIndicator(),
+          const SizedBox(height: 16),
+          Text(
+            I18n.t.modal.checkout.preparing,
+            style: const TextStyle(color: NexoraStyle.gray, fontSize: 14),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildQrStep() {
+    final qrData = _qrData!;
+    final amounts = _amounts ?? PaymentAmounts.from(qrData);
+    final asset = _asset, network = _network;
+    final symbol = asset?.symbol ?? '';
+    final networkName = network?.name ?? '';
+    final checkout = I18n.t.modal.checkout;
+
+    return CustomScrollbar(
+      controller: _scrollController,
+      child: SingleChildScrollView(
+        controller: _scrollController,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _buildTitle(
+              title: I18n.interpolate(
+                  I18n.t.modal.titles.scanQr, {'symbol': symbol}),
+              subtitle:
+                  widget.productTitle.isNotEmpty ? widget.productTitle : null,
+            ),
+            Center(child: _Countdown(remaining: _remaining.stream)),
+            const SizedBox(height: 16),
+            if (_checkingExpiry)
+              _buildCheckingExpiry()
+            else ...[
+              // Also in sandbox, so integrators see the real screen (the
+              // QR itself stays a placeholder there).
+              _buildQrFormatSwitch(),
+              const SizedBox(height: 12),
+              _buildQr(qrData, network, amounts, symbol, networkName),
+              if (_qrFormat == _QrFormat.binance) ...[
+                const SizedBox(height: 8),
+                Text(
+                  checkout.binanceHint,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: NexoraStyle.gray, fontSize: 12),
+                ),
+              ],
+              const SizedBox(height: 24),
+              _buildMethodBar(asset, network),
+              const SizedBox(height: 16),
+              _buildInfoField(
+                label: checkout.sendExactly,
+                value: _formatAmount(amounts.remaining),
+                copyKey: 'amount',
+                copyValue: _plainAmount(amounts.remaining),
+              ),
+              if (amounts.hasPayment) ...[
+                _buildPartialPayment(amounts),
+                const SizedBox(height: 16),
+              ],
+              _buildInfoField(
+                label: I18n.t.modal.labels.address,
+                value: qrData.address,
+                copyKey: 'address',
+                copyValue: qrData.address,
+              ),
+              _buildNetworkWarning(symbol, networkName),
+              const SizedBox(height: 12),
+              _buildWarningItem(I18n.t.modal.warnings.noNFT),
+            ],
+            const SizedBox(height: 16),
+            _buildNoReloadBanner(),
+            const SizedBox(height: 16),
+            if (_isSandbox) ...[
+              _buildSandboxInfoBanner(),
+              const SizedBox(height: 16),
+              if (!_checkingExpiry)
+                _primaryButton(
+                  I18n.t.modal.sandbox.simulateButton,
+                  _showSandboxSheet,
+                ),
+            ] else if (qrData.paymentUrl != null && !_checkingExpiry)
+              _primaryButton(
+                I18n.t.modal.actions.payFromDevice,
+                _handlePayFromDevice,
+              ),
+            const SizedBox(height: 16),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCheckingExpiry() {
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 32, horizontal: 16),
+      decoration: BoxDecoration(
+        color: NexoraStyle.cloud,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(children: [
+        _DotsLoader(),
+        const SizedBox(height: 16),
+        Text(
+          I18n.t.modal.checkout.checkingExpiry,
+          textAlign: TextAlign.center,
+          style: const TextStyle(color: NexoraStyle.black, fontSize: 15),
+        ),
+      ]),
+    );
+  }
+
+  Widget _buildQrFormatSwitch() {
+    Widget option(String label, _QrFormat format, Widget icon) {
+      final selected = _qrFormat == format;
+      return Expanded(
+        child: Semantics(
+          button: true,
+          selected: selected,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(NexoraStyle.buttonRadius),
+            onTap: () => setState(() => _qrFormat = format),
+            child: Container(
+              padding: const EdgeInsets.symmetric(vertical: 10),
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: selected ? NexoraStyle.black : Colors.white,
+                borderRadius: BorderRadius.circular(NexoraStyle.buttonRadius),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  icon,
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      label,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: selected ? Colors.white : NexoraStyle.black,
+                        fontWeight: FontWeight.w600,
+                        fontSize: 13,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        border: Border.all(color: NexoraStyle.silver),
+        borderRadius: BorderRadius.circular(NexoraStyle.buttonRadius + 4),
+      ),
+      child: Row(children: [
+        option(
+          I18n.t.modal.checkout.qrAnyWallet,
+          _QrFormat.anyWallet,
+          Icon(
+            Icons.qr_code_2,
+            size: 18,
+            color: _qrFormat == _QrFormat.anyWallet
+                ? Colors.white
+                : NexoraStyle.black,
+          ),
+        ),
+        option(
+          I18n.t.modal.checkout.qrBinance,
+          _QrFormat.binance,
+          const BinanceMark(),
+        ),
+      ]),
+    );
+  }
+
+  Widget _buildQr(
+    QrResponseData qrData,
+    Network? network,
+    PaymentAmounts amounts,
+    String symbol,
+    String networkName,
+  ) {
+    final String data;
+    if (_isSandbox) {
+      data = I18n.t.modal.sandbox.qrPlaceholder;
+    } else if (_qrFormat == _QrFormat.binance && network != null) {
+      data = PaymentMethods.binanceQrData(qrData.address, network);
+    } else {
+      data = qrData.address;
+    }
+
+    return Column(children: [
+      Container(
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: NexoraStyle.silver),
+        ),
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            QrImageView(
+              data: data,
+              size: 180,
+              // H: the center logo overlay hides part of the code.
+              errorCorrectionLevel: QrErrorCorrectLevel.H,
+            ),
+            Container(
+              width: 40,
+              height: 40,
+              padding: const EdgeInsets.all(4),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: CatalogIcon(
+                network?.image,
+                size: 32,
+                fallback: const NexoraMark(size: 32),
+              ),
+            ),
+          ],
+        ),
+      ),
+      const SizedBox(height: 12),
+      Text(
+        I18n.interpolate(I18n.t.modal.checkout.qrCaption, {
+          'amount': _formatAmount(amounts.remaining),
+          'network': networkName,
+        }),
+        textAlign: TextAlign.center,
+        style: const TextStyle(
+          color: NexoraStyle.black,
+          fontSize: 16,
+          fontWeight: FontWeight.bold,
+        ),
+      ),
+    ]);
+  }
+
+  Widget _buildMethodBar(Asset? asset, Network? network) {
+    final enabled = _canChangeMethod;
+    final hasNetworkChoice = (asset?.networks.length ?? 0) > 1;
+
+    Widget selector({
+      required String label,
+      required String value,
+      required String? image,
+      required bool canTap,
+      required VoidCallback onTap,
+    }) {
+      return Expanded(
+        child: Semantics(
+          button: canTap,
+          label: label,
+          child: InkWell(
+            onTap: canTap ? onTap : null,
+            borderRadius: BorderRadius.circular(12),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: NexoraStyle.silver),
+              ),
+              child: Row(children: [
+                if (image != null && image.isNotEmpty) ...[
+                  CatalogIcon(image),
+                  const SizedBox(width: 8),
+                ],
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        label,
+                        style: const TextStyle(
+                            color: NexoraStyle.gray, fontSize: 12),
+                      ),
+                      Text(
+                        value,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: NexoraStyle.black,
+                          fontWeight: FontWeight.w600,
+                          fontSize: 14,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (canTap)
+                  const Icon(Icons.expand_more, color: NexoraStyle.gray),
+              ]),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Column(children: [
+      Row(children: [
+        selector(
+          label: I18n.t.modal.checkout.assetLabel,
+          value: asset?.symbol ?? '',
+          image: asset?.image,
+          canTap: enabled && _assets.length > 1,
+          onTap: _pickAsset,
+        ),
+        const SizedBox(width: 12),
+        selector(
+          label: I18n.t.modal.labels.network,
+          value: network?.name ?? '',
+          image: network?.image,
+          canTap: enabled && hasNetworkChoice,
+          onTap: _pickNetwork,
+        ),
+      ]),
+      if (_changingMethod) ...[
+        const SizedBox(height: 12),
+        const LinearProgressIndicator(color: NexoraStyle.black),
+      ],
+      if (_methodError case final error?) ...[
+        const SizedBox(height: 12),
+        Semantics(
+          liveRegion: true,
+          child: Text(
+            error,
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: NexoraStyle.error, fontSize: 13),
+          ),
+        ),
+      ],
+    ]);
+  }
+
+  Future<T?> _showOptionSheet<T>({
+    required String title,
+    String? hint,
+    required List<T> options,
+    required String Function(T) labelOf,
+    required String Function(T) imageOf,
+    required bool Function(T) isSelected,
+  }) {
+    return showModalBottomSheet<T>(
+      context: context,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 20, 16, 8),
+              child: Text(
+                title,
+                style: const TextStyle(
+                  color: NexoraStyle.black,
+                  fontSize: 16,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ),
+            if (hint != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                child: Text(
+                  hint,
+                  style: const TextStyle(color: NexoraStyle.gray, fontSize: 13),
+                ),
+              ),
+            for (final option in options)
+              ListTile(
+                leading: imageOf(option).isEmpty
+                    ? null
+                    : CatalogIcon(imageOf(option), size: 28),
+                title: Text(
+                  labelOf(option),
+                  style: const TextStyle(
+                    color: NexoraStyle.black,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                trailing: isSelected(option)
+                    ? const Icon(Icons.check, color: NexoraStyle.black)
+                    : null,
+                onTap: () => Navigator.pop(context, option),
+              ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _pickAsset() async {
+    final picked = await _showOptionSheet<Asset>(
+      title: I18n.t.modal.checkout.selectAssetSheet,
+      options: _assets.where((a) => a.networks.isNotEmpty).toList(),
+      labelOf: (asset) => '${asset.symbol} · ${asset.name}',
+      imageOf: (asset) => asset.image,
+      isSelected: (asset) => asset.id == _asset?.id,
+    );
+    if (picked == null || !mounted) return;
+    final network = PaymentMethods.networkFor(picked);
+    if (network != null) await _changeMethod(picked, network);
+  }
+
+  Future<void> _pickNetwork() async {
+    final asset = _asset;
+    if (asset == null) return;
+    final picked = await _showOptionSheet<Network>(
+      title: I18n.interpolate(
+          I18n.t.modal.checkout.selectNetworkSheet, {'symbol': asset.symbol}),
+      hint: I18n.t.modal.checkout.networkHint,
+      options: asset.networks,
+      labelOf: (network) => network.name,
+      imageOf: (network) => network.image,
+      isSelected: (network) => network.id == _network?.id,
+    );
+    if (picked == null || !mounted) return;
+    await _changeMethod(asset, picked);
+  }
+
+  Widget _buildPartialPayment(PaymentAmounts amounts) {
+    Widget row(String label, String value) => Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(label,
+                style: const TextStyle(color: NexoraStyle.gray, fontSize: 13)),
+            Text(
+              value,
+              style: const TextStyle(
+                color: NexoraStyle.black,
+                fontWeight: FontWeight.bold,
+                fontSize: 13,
+              ),
+            ),
+          ],
+        );
+
+    final progress = amounts.total > 0
+        ? (amounts.paid / amounts.total).clamp(0.0, 1.0)
+        : 0.0;
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: NexoraStyle.cloud,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: NexoraStyle.silver),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            I18n.t.modal.checkout.partialNotice,
+            style: const TextStyle(color: NexoraStyle.black, fontSize: 13),
+          ),
+          const SizedBox(height: 12),
+          LinearProgressIndicator(
+            value: progress,
+            color: NexoraStyle.black,
+            backgroundColor: NexoraStyle.silver,
+          ),
+          const SizedBox(height: 12),
+          row('${I18n.t.modal.checkout.paidLabel}:',
+              _formatAmount(amounts.paid)),
+          const SizedBox(height: 4),
+          row('${I18n.t.modal.checkout.remainingLabel}:',
+              _formatAmount(amounts.remaining)),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildNetworkWarning(String symbol, String networkName) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: NexoraStyle.error.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Icon(Icons.warning_amber_rounded,
+              color: NexoraStyle.error, size: 20),
+          const SizedBox(width: 8),
+          Expanded(
+            child: buildRichText(
+              I18n.interpolate(I18n.t.modal.checkout.onlyNetworkWarning, {
+                'symbol': symbol,
+                'network': networkName,
+              }),
+              baseStyle:
+                  const TextStyle(color: NexoraStyle.black, fontSize: 13),
+            ),
+          ),
+        ],
       ),
     );
   }
 
   Widget _buildWarningItem(String text) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Padding(
-            padding: EdgeInsets.only(top: 6),
-            child: CircleAvatar(radius: 2, backgroundColor: NexoraStyle.black),
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Padding(
+          padding: EdgeInsets.only(top: 6),
+          child: CircleAvatar(radius: 2, backgroundColor: NexoraStyle.black),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: buildRichText(
+            text,
+            baseStyle: const TextStyle(color: NexoraStyle.black, fontSize: 12),
           ),
-          const SizedBox(width: 8),
-          Expanded(
-              child: _buildRichText(text,
-                  baseStyle:
-                      const TextStyle(color: NexoraStyle.black, fontSize: 12))),
-        ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildNoReloadBanner() {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: NexoraStyle.carbon,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(children: [
+        buildRichText(
+          I18n.t.modal.info.noReloadPageTitle,
+          textAlign: TextAlign.center,
+          baseStyle: const TextStyle(
+            color: Colors.white,
+            fontWeight: FontWeight.bold,
+            fontSize: 16,
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          I18n.t.modal.info.noReloadPageSubTitle,
+          textAlign: TextAlign.center,
+          style: const TextStyle(color: Colors.white, fontSize: 14),
+        ),
+      ]),
+    );
+  }
+
+  Widget _buildSandboxBadge() {
+    return IgnorePointer(
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        decoration: BoxDecoration(
+          color: NexoraStyle.cloud,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: NexoraStyle.black),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.1),
+              blurRadius: 4,
+              offset: const Offset(0, 2),
+            ),
+          ],
+        ),
+        child: Text(
+          I18n.t.modal.sandbox.badge,
+          style: const TextStyle(
+            color: NexoraStyle.black,
+            fontWeight: FontWeight.bold,
+            fontSize: 12,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSandboxInfoBanner() {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: NexoraStyle.cloud,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: NexoraStyle.black),
+      ),
+      child: buildRichText(
+        I18n.t.modal.sandbox.qrInfo,
+        textAlign: TextAlign.center,
+        baseStyle: const TextStyle(
+          color: NexoraStyle.carbon,
+          fontSize: 13,
+          fontWeight: FontWeight.w600,
+        ),
       ),
     );
   }
 
   Widget _buildResult() {
     final bool isSuccess = _finalResult is ClientResponse;
-    return Column(
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: [
-        if (isSuccess)
-          const Icon(Icons.check_circle_outline,
-              color: NexoraStyle.success, size: 80)
-        else
-          const Icon(Icons.error_outline, color: NexoraStyle.error, size: 80),
-        const SizedBox(height: 24),
-        _buildRichText(
-          isSuccess ? I18n.t.modal.titles.success : I18n.t.modal.titles.error,
-          baseStyle: const TextStyle(
-              color: NexoraStyle.black,
-              fontSize: 24,
-              fontWeight: FontWeight.bold),
-          textAlign: TextAlign.center,
-        ),
-        const SizedBox(height: 16),
-        _buildRichText(
-          isSuccess
-              ? '${I18n.t.modal.success.message} ${I18n.t.modal.success.message2}'
-              : (_finalResult?.message ?? I18n.t.errors.generic),
-          textAlign: TextAlign.center,
-          baseStyle: const TextStyle(color: NexoraStyle.black, fontSize: 15),
-        ),
-        if (isSuccess) ...[
-          const SizedBox(height: 32),
-          Text(
-            I18n.t.modal.success.details,
-            style: const TextStyle(
-              color: NexoraStyle.black,
-              fontSize: 16,
-              fontWeight: FontWeight.bold,
-              decoration: TextDecoration.underline,
+    final result = _finalResult;
+    final bool isExpired =
+        result is ClientError && result.code == ClientCode.paymentTimeout;
+    return Center(
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              isSuccess
+                  ? Icons.check_circle_outline
+                  : isExpired
+                      ? Icons.timer_off_outlined
+                      : Icons.error_outline,
+              color: isSuccess ? NexoraStyle.success : NexoraStyle.error,
+              size: 80,
             ),
-          ),
-          const SizedBox(height: 24),
-          if (widget.productTitle.isNotEmpty)
-            _buildInfoField(
-                label: I18n.t.modal.labels.product, value: widget.productTitle),
-          _buildInfoField(
-            label: I18n.t.modal.labels.amount,
-            value: amountFormatter(
-              _qrData?.amount,
-              symbol: _selectedAsset?.symbol,
-              locale: widget.locale,
-            ),
-          ),
-        ],
-        const SizedBox(height: 32),
-        if (!isSuccess)
-          SizedBox(
-            width: 350,
-            child: ElevatedButton(
-              onPressed: () => Navigator.pop(context),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: NexoraStyle.black,
-                foregroundColor: Colors.white,
-                shape: NexoraStyle.buttonShape,
-                padding: const EdgeInsets.symmetric(horizontal: 24),
+            const SizedBox(height: 24),
+            buildRichText(
+              isSuccess
+                  ? I18n.t.modal.titles.success
+                  : isExpired
+                      ? I18n.t.modal.checkout.expiredTitle
+                      : I18n.t.modal.titles.error,
+              baseStyle: const TextStyle(
+                color: NexoraStyle.black,
+                fontSize: 24,
+                fontWeight: FontWeight.bold,
               ),
-              child: Text(I18n.t.modal.actions.close),
+              textAlign: TextAlign.center,
             ),
-          ),
-      ],
+            const SizedBox(height: 16),
+            buildRichText(
+              isSuccess
+                  ? '${I18n.t.modal.success.message} ${I18n.t.modal.success.message2}'
+                  : (_finalResult?.message ?? I18n.t.errors.generic),
+              textAlign: TextAlign.center,
+              baseStyle:
+                  const TextStyle(color: NexoraStyle.black, fontSize: 15),
+            ),
+            if (_expiredWithPayment) ...[
+              const SizedBox(height: 16),
+              _CopyableCode(code: widget.options.processId),
+            ],
+            if (isSuccess) ...[
+              const SizedBox(height: 32),
+              Text(
+                I18n.t.modal.success.details,
+                style: const TextStyle(
+                  color: NexoraStyle.black,
+                  fontSize: 16,
+                  fontWeight: FontWeight.bold,
+                  decoration: TextDecoration.underline,
+                ),
+              ),
+              const SizedBox(height: 24),
+              if (widget.productTitle.isNotEmpty)
+                _buildInfoField(
+                  label: I18n.t.modal.labels.product,
+                  value: widget.productTitle,
+                ),
+              _buildInfoField(
+                label: I18n.t.modal.labels.amount,
+                value: _formatAmount(_amounts?.total ?? _qrData?.amount ?? 0),
+              ),
+            ] else ...[
+              const SizedBox(height: 32),
+              _primaryButton(
+                I18n.t.modal.actions.close,
+                () => Navigator.pop(context),
+              ),
+            ],
+          ],
+        ),
+      ),
     );
   }
 
-  Widget _buildInfoField(
-      {required String label, required String value, bool hasCopy = false}) {
+  Widget _buildInfoField({
+    required String label,
+    required String value,
+    String? copyKey,
+    String? copyValue,
+  }) {
+    final copied = copyKey != null && _copied == copyKey;
     return Container(
       margin: const EdgeInsets.only(bottom: 16),
       child: Stack(
@@ -1295,42 +1445,36 @@ class _SmartPayModalState extends State<SmartPayModal>
             child: Row(
               children: [
                 Expanded(
-                  child: Text(
+                  child: SelectableText(
                     value,
+                    maxLines: 1,
                     style: const TextStyle(
                         color: NexoraStyle.carbon, fontSize: 14),
-                    overflow: TextOverflow.ellipsis,
                   ),
                 ),
-                if (hasCopy)
+                if (copyKey != null)
                   Material(
                     color: NexoraStyle.carbon,
                     borderRadius: BorderRadius.circular(8),
                     child: InkWell(
                       borderRadius: BorderRadius.circular(8),
-                      onTap: () async {
-                        if (_isCopied) return;
-                        await Clipboard.setData(ClipboardData(text: value));
-                        if (mounted) {
-                          setState(() => _isCopied = true);
-                        }
-                        Future.delayed(const Duration(seconds: 2), () {
-                          if (mounted) setState(() => _isCopied = false);
-                        });
-                      },
+                      onTap: copied
+                          ? null
+                          : () => _copy(copyKey, copyValue ?? value),
                       child: Container(
                         constraints: const BoxConstraints(minWidth: 70),
                         padding: const EdgeInsets.symmetric(
                             horizontal: 12, vertical: 6),
                         alignment: Alignment.center,
                         child: Text(
-                          _isCopied
+                          copied
                               ? I18n.t.modal.actions.copied
                               : I18n.t.modal.actions.copy,
                           style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 12,
-                              fontWeight: FontWeight.bold),
+                            color: Colors.white,
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                          ),
                         ),
                       ),
                     ),
@@ -1356,6 +1500,192 @@ class _SmartPayModalState extends State<SmartPayModal>
   }
 }
 
+/// "Expira en mm:ss", in the alert color for the last 2 minutes.
+class _Countdown extends StatelessWidget {
+  const _Countdown({required this.remaining});
+
+  final Stream<Duration> remaining;
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<Duration>(
+      stream: remaining,
+      builder: (context, snapshot) {
+        final left = snapshot.data;
+        final urgent = left != null && left < const Duration(minutes: 2);
+        final time = left == null
+            ? '--:--'
+            : '${left.inMinutes.toString().padLeft(2, '0')}:'
+                '${(left.inSeconds % 60).toString().padLeft(2, '0')}';
+        return Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+          decoration: BoxDecoration(
+            color: urgent
+                ? NexoraStyle.error.withValues(alpha: 0.1)
+                : NexoraStyle.cloud,
+            borderRadius: BorderRadius.circular(20),
+          ),
+          child: Text(
+            I18n.interpolate(I18n.t.modal.checkout.expiresIn, {'time': time}),
+            style: TextStyle(
+              color: urgent ? NexoraStyle.error : NexoraStyle.black,
+              fontWeight: FontWeight.bold,
+              fontSize: 14,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// "¿Salir del pago?" with "Salir" / "Seguir pagando". `true` leaves.
+class _LeaveDialog extends StatelessWidget {
+  const _LeaveDialog({required this.body, this.paymentCode});
+
+  final String body;
+
+  /// Shown under [body], copyable, when part of the payment arrived.
+  final String? paymentCode;
+
+  @override
+  Widget build(BuildContext context) {
+    final checkout = I18n.t.modal.checkout;
+    return Dialog(
+      backgroundColor: NexoraStyle.white,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 420),
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                checkout.leaveTitle,
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  color: NexoraStyle.black,
+                  fontSize: 20,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                body,
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: NexoraStyle.black, fontSize: 14),
+              ),
+              if (paymentCode case final code?) ...[
+                const SizedBox(height: 12),
+                _CopyableCode(code: code),
+              ],
+              const SizedBox(height: 24),
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton(
+                  onPressed: () => Navigator.pop(context, false),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: NexoraStyle.black,
+                    foregroundColor: Colors.white,
+                    shape: NexoraStyle.buttonShape,
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                  ),
+                  child: Text(checkout.leaveStay),
+                ),
+              ),
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: TextButton(
+                  onPressed: () => Navigator.pop(context, true),
+                  style: TextButton.styleFrom(
+                    foregroundColor: NexoraStyle.error,
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                  ),
+                  child: Text(checkout.leaveConfirm),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The payment code in a box with "Copiar": the buyer gives it to support.
+class _CopyableCode extends StatefulWidget {
+  const _CopyableCode({required this.code});
+
+  final String code;
+
+  @override
+  State<_CopyableCode> createState() => _CopyableCodeState();
+}
+
+class _CopyableCodeState extends State<_CopyableCode> {
+  bool _copied = false;
+
+  Future<void> _copy() async {
+    await Clipboard.setData(ClipboardData(text: widget.code));
+    if (!mounted) return;
+    setState(() => _copied = true);
+    Future.delayed(const Duration(seconds: 2), () {
+      if (mounted) setState(() => _copied = false);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+      decoration: BoxDecoration(
+        color: NexoraStyle.cloud,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: NexoraStyle.silver),
+      ),
+      child: Row(children: [
+        Expanded(
+          child: SelectableText(
+            widget.code,
+            style: const TextStyle(
+              color: NexoraStyle.black,
+              fontSize: 13,
+              fontFamily: 'monospace',
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Material(
+          color: NexoraStyle.carbon,
+          borderRadius: BorderRadius.circular(8),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(8),
+            onTap: _copied ? null : _copy,
+            child: Container(
+              constraints: const BoxConstraints(minWidth: 70),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              alignment: Alignment.center,
+              child: Text(
+                _copied
+                    ? I18n.t.modal.actions.copied
+                    : I18n.t.modal.actions.copy,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 12,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ]),
+    );
+  }
+}
+
 class _DotsLoader extends StatefulWidget {
   @override
   State<_DotsLoader> createState() => _DotsLoaderState();
@@ -1363,15 +1693,10 @@ class _DotsLoader extends StatefulWidget {
 
 class _DotsLoaderState extends State<_DotsLoader>
     with SingleTickerProviderStateMixin {
-  late AnimationController _controller;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller = AnimationController(
-        vsync: this, duration: const Duration(milliseconds: 1500))
-      ..repeat(reverse: true);
-  }
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1500),
+  )..repeat(reverse: true);
 
   @override
   void dispose() {
@@ -1381,23 +1706,19 @@ class _DotsLoaderState extends State<_DotsLoader>
 
   @override
   Widget build(BuildContext context) {
+    const baseSizes = [12.0, 16.0, 20.0, 16.0, 12.0];
     return Row(
       mainAxisAlignment: MainAxisAlignment.center,
-      children: List.generate(5, (index) {
-        // Tamaños: 12, 16, 20, 16, 12 como en la imagen
-        final baseSizes = [12.0, 16.0, 20.0, 16.0, 12.0];
-
+      children: List.generate(baseSizes.length, (index) {
         return AnimatedBuilder(
           animation: _controller,
           builder: (context, child) {
-            // Creamos un desfase basado en el índice
             final delay = index * 0.15;
             final progress = (_controller.value - delay).clamp(0.0, 1.0);
             final double scale = 0.8 +
                 (0.4 *
                     Curves.easeInOut.transform(
                         (1.0 - (progress - 0.5).abs() * 2).clamp(0.0, 1.0)));
-
             return Container(
               margin: const EdgeInsets.symmetric(horizontal: 4),
               width: baseSizes[index] * scale,

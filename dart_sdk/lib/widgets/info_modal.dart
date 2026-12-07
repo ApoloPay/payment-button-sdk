@@ -73,46 +73,53 @@ class _InfoModalState extends State<InfoModal> {
               ),
             ),
           ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 24),
-            child: Column(mainAxisSize: MainAxisSize.min, children: [
-              buildRichText(
-                widget.title,
-                baseStyle: const TextStyle(
-                  color: NexoraStyle.black,
-                  fontSize: 22,
-                  fontWeight: FontWeight.bold,
-                ),
-                textAlign: TextAlign.center,
-              ),
-              if (widget.subtitle != null) ...[
-                const SizedBox(height: 8),
-                Text(
-                  widget.subtitle!,
+          // Flexible: on short screens the content shrinks and scrolls
+          // instead of overflowing the dialog.
+          Flexible(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 24),
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                buildRichText(
+                  widget.title,
+                  baseStyle: const TextStyle(
+                    color: NexoraStyle.black,
+                    fontSize: 22,
+                    fontWeight: FontWeight.bold,
+                  ),
                   textAlign: TextAlign.center,
-                  style: const TextStyle(color: NexoraStyle.gray, fontSize: 14),
                 ),
-              ],
-              const SizedBox(height: 24),
-              if (widget.content != null)
-                Container(
-                  constraints: const BoxConstraints(maxHeight: 350),
-                  child: CustomScrollbar(
-                    controller: scrollController,
-                    child: SingleChildScrollView(
-                      controller: scrollController,
-                      child: widget.content!(
-                        context,
-                        const TextStyle(
-                          color: NexoraStyle.black,
-                          fontSize: 13,
-                          fontWeight: FontWeight.normal,
+                if (widget.subtitle != null) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    widget.subtitle!,
+                    textAlign: TextAlign.center,
+                    style:
+                        const TextStyle(color: NexoraStyle.gray, fontSize: 14),
+                  ),
+                ],
+                const SizedBox(height: 24),
+                if (widget.content != null)
+                  Flexible(
+                    child: Container(
+                      constraints: const BoxConstraints(maxHeight: 350),
+                      child: CustomScrollbar(
+                        controller: scrollController,
+                        child: SingleChildScrollView(
+                          controller: scrollController,
+                          child: widget.content!(
+                            context,
+                            const TextStyle(
+                              color: NexoraStyle.black,
+                              fontSize: 13,
+                              fontWeight: FontWeight.normal,
+                            ),
+                          ),
                         ),
                       ),
                     ),
                   ),
-                ),
-            ]),
+              ]),
+            ),
           ),
           const SizedBox(height: 16),
           Container(

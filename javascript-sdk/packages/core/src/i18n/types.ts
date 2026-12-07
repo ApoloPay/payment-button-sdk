@@ -74,6 +74,35 @@ export interface Dictionary {
       qrPlaceholder: string;
       simulateButton: string;
     };
+    /** The common QR checkout (docs/CHECKOUT_FLOW.md): QR screen, notices, leaving. */
+    checkout: {
+      networkConfirmTitle: string;
+      networkConfirmBody: string;
+      preparing: string;
+      expiresIn: string;
+      qrAnyWallet: string;
+      qrBinance: string;
+      binanceHint: string;
+      qrCaption: string;
+      assetLabel: string;
+      selectAssetSheet: string;
+      selectNetworkSheet: string;
+      networkHint: string;
+      sendExactly: string;
+      partialNotice: string;
+      onlyNetworkWarning: string;
+      checkingExpiry: string;
+      expiredPartial: string;
+      leaveTitle: string;
+      leaveBody: string;
+      leavePartialBody: string;
+      leaveConfirm: string;
+      leaveStay: string;
+      changeMethodError: string;
+      paidLabel: string;
+      remainingLabel: string;
+      expiredTitle: string;
+    };
   };
   successes: {
     success: string;

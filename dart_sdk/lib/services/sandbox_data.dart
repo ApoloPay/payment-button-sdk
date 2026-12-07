@@ -1,6 +1,7 @@
 import 'package:nexora_smartpay_sdk/models/asset.dart';
 import 'package:nexora_smartpay_sdk/models/network.dart';
 import 'package:nexora_smartpay_sdk/models/smartpay_models.dart';
+import 'package:nexora_smartpay_sdk/services/sandbox_icons.dart';
 import 'package:nexora_smartpay_sdk/utils/qr_code.dart';
 
 class SandboxData {
@@ -10,20 +11,20 @@ class SandboxData {
       id: 'sandbox-usdt',
       name: 'Tether USD',
       symbol: 'USDT',
-      image: '',
+      image: SandboxIcons.usdt,
       networks: [
         Network(
           id: 'sandbox-near',
           name: 'NEAR',
           network: 'near',
-          image: '',
+          image: SandboxIcons.near,
           isNative: false,
         ),
         Network(
           id: 'sandbox-ethereum',
           name: 'Ethereum',
           network: 'ethereum',
-          image: '',
+          image: SandboxIcons.ethereum,
           isNative: false,
         ),
       ],

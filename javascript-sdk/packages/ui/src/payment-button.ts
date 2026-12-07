@@ -6,15 +6,19 @@ import {
   SmartPayClient,
   ClientError,
   PaymentService,
+  PaymentMethods,
   type Locale,
-  type QrRequestDetails,
+  type Asset,
+  type Network,
+  type PaymentAmounts,
+  type QrResponseData,
   ClientResponse,
   ClientCode,
   type PartialPaymentResponseData,
   type PaymentResponseData,
-  type Network,
   type SandboxOutcome,
-  isApoloPayNetwork,
+  atLeast,
+  paymentAmountsFrom,
 } from '@nexora-smartpay/core';
 import type { ModalStatus } from './types/status.type.js';
 
@@ -22,10 +26,21 @@ import type { ModalStatus } from './types/status.type.js';
 import './components/trigger-button.js';
 import './components/payment-modal.js';
 import { InfoModal } from './components/info-modal.js';
-import { termsURL } from './utils/variables.js';
+import { amountFormatter } from './utils/amount-formatter.js';
 
-
+/**
+ * The SmartPay checkout (docs/CHECKOUT_FLOW.md): straight to the QR of the
+ * default method after one notice, asset and network changed on the QR
+ * screen, leaving asks while paying. Same flow as the Dart SDK's
+ * `SmartPayModal`; <smartpay-payment-modal> only renders it.
+ */
 export class SmartPayButton extends LitElement {
+  /**
+   * How long the QR stays hidden after the countdown, waiting for a
+   * last-second payment, before the payment expires.
+   */
+  static expiryGraceMs = 30_000;
+
   // --- Component Properties ---
   @property({ type: Object }) client: SmartPayClient | undefined = undefined;
   @property({ type: String, attribute: 'process-id' }) processId: string | undefined = undefined;
@@ -63,7 +78,7 @@ export class SmartPayButton extends LitElement {
         this.resetState();
       }
       if (this.client && this.processId) {
-        this.loadInitialData();
+        this.reloadCatalog();
       }
     }
     super.willUpdate(changedProperties);
@@ -71,38 +86,45 @@ export class SmartPayButton extends LitElement {
 
   // --- Internal State ---
   @state() private isOpen = false; // Controls modal visibility
-  @state() private status: ModalStatus = 'idle'; // General status, used for QR generation and final result
-  @state() private currentStep: ModalStep = ModalStep.SELECT_ASSET; // Current step in the modal flow
+  @state() private status: ModalStatus = 'idle'; // On the result step: success or error
+  @state() private currentStep: ModalStep = ModalStep.PREPARING;
   @state() private selectedAsset: string | null = null; // ID of the chosen asset
-  @state() private selectedNetwork: string | null = null; // ID of the chosen blockchain
+  @state() private selectedNetwork: string | null = null; // ID of the chosen network
   @state() private qrCodeUrl: string | null = null; // URL for the QR code image
   @state() private qrCodeExpiresAt: number | null = null; // Expiration time for the QR code
   @state() private paymentAddress: string | null = null; // Wallet address for payment
   @state() private paymentUrl: string | null = null; // Direct link for single-device payment
-  @state() private assets: any[] = []; // List fetched from API
-  @state() private successResult: ClientResponse | null = null; // Stores final success for dispatch on close
-  @state() private error: ClientError | null = null; // Stores error details if something fails
+  @state() private assets: Asset[] = []; // List fetched from API
+  @state() private amounts: PaymentAmounts | null = null; // Total and paid of the current QR
+  @state() private successResult: ClientResponse | null = null; // Final success, dispatched on close
+  @state() private error: ClientError | null = null; // Final error (or catalog failure), dispatched on close
   @state() private isLoadingData = true; // Tracks initial loading of assets/networks
-  @state() private amount: number = 0; // Fetched from processId
-  @state() private amountPaid?: number | undefined = undefined;
+  @state() private prepareError: string | null = null;
+  @state() private methodError: string | null = null;
+  @state() private changingMethod = false;
+  @state() private checkingExpiry = false;
   @state() private hasConfigError = false; // Invalid publicKey or missing client
   @state() private email: string | null = null; // TODO set email from socket response
-  @state() private alreadyShownInfoModal: boolean = false;
   @state() private _service: PaymentService | null = null; // Internal business logic manager
 
-  // --- API Client Instance ---
-  // If the 'client' property is not provided, the component might fail.
-  // We no longer manage the client instance internally.
+  /** The QR of the current deposit, for the amounts of later partial payments. */
+  private qrData: QrResponseData | null = null;
+  /** The latest partial payment, reported on close if nothing else ended the payment. */
+  private lastPartial: ClientResponse<PartialPaymentResponseData> | null = null;
+  private catalogLoad: Promise<void> = Promise.resolve();
+  private graceTimeoutId?: ReturnType<typeof setTimeout>;
+  private closeTimeoutId?: ReturnType<typeof setTimeout>;
+  /** Bumped on every open and close: work of a previous opening is ignored. */
+  private session = 0;
 
   // --- Lifecycle Methods ---
-  // Called when the component is added to the DOM
   override connectedCallback() {
     super.connectedCallback();
     this.validateConfig();
     if (this.client) {
       this.initService();
       if (this.processId) {
-        this.loadInitialData(); // Fetch assets and blockchains immediately
+        this.reloadCatalog(); // Fetch assets and networks immediately
       }
     }
   }
@@ -137,16 +159,18 @@ export class SmartPayButton extends LitElement {
     this.hasConfigError = !this.client || !isKeyValid;
   }
 
-  // Called when the component is removed from the DOM
   override disconnectedCallback() {
     super.disconnectedCallback();
-    // Ensure WebSocket is disconnected if the component is removed
+    this.clearGrace();
     this._service?.disconnectWebSocket();
   }
 
-  // Replaced by external client initialization
-
   // --- Data Loading ---
+  private reloadCatalog() {
+    this.catalogLoad = this.loadInitialData();
+    return this.catalogLoad;
+  }
+
   async loadInitialData() {
     if (!this._service) return;
     this.isLoadingData = true;
@@ -156,6 +180,7 @@ export class SmartPayButton extends LitElement {
       this.assets = await this._service.getAssets();
     } catch (e) {
       console.error('Error loading initial payment options:', e);
+      this.assets = [];
       this.error = { code: ClientCode.data_load_error, message: I18n.t.errors.dataLoadError };
     } finally {
       this.isLoadingData = false;
@@ -163,10 +188,18 @@ export class SmartPayButton extends LitElement {
   }
 
   private resetState() {
-    this.currentStep = ModalStep.SELECT_ASSET;
+    this.clearGrace();
+    this.currentStep = ModalStep.PREPARING;
     this.status = 'idle';
-    this.error = null;
+    if (this.error?.code !== ClientCode.data_load_error) this.error = null;
     this.successResult = null;
+    this.lastPartial = null;
+    this.qrData = null;
+    this.amounts = null;
+    this.prepareError = null;
+    this.methodError = null;
+    this.changingMethod = false;
+    this.checkingExpiry = false;
 
     this.selectedAsset = null;
     this.selectedNetwork = null;
@@ -174,262 +207,326 @@ export class SmartPayButton extends LitElement {
     this.paymentAddress = null;
     this.paymentUrl = null;
     this.qrCodeExpiresAt = null;
-    this.amount = 0;
-    this.amountPaid = undefined;
   }
 
-  // --- Event Handlers (Triggered by Child Components) ---
+  private isActive(session: number) {
+    return this.isOpen && session === this.session;
+  }
+
+  private get isFinal() {
+    return this.status === 'success' || this.status === 'error';
+  }
+
+  private get currentAsset(): Asset | undefined {
+    return this.assets.find((asset) => asset.id === this.selectedAsset);
+  }
+
+  private get currentNetwork(): Network | undefined {
+    return this.currentAsset?.networks.find((network) => network.id === this.selectedNetwork);
+  }
+
+  private formatAmount(value: number) {
+    return amountFormatter(value, { symbol: this.currentAsset?.symbol || '', lang: this.lang });
+  }
+
+  // --- Flow ---
+
   // Triggered by <smartpay-trigger-button> when clicked
   private async handleOpen() {
-    this.resetState();
-
     if (this.hasConfigError || !this.client || !this.processId) {
       console.error('PaymentButton Error: client and process-id are required and must be valid');
       return;
     }
+    if (this.loading || this.isOpen) return;
 
-    if (this.loading) return;
+    if (this.closeTimeoutId) {
+      // Reopened before the previous close dispatched its event: report it now.
+      clearTimeout(this.closeTimeoutId);
+      this.closeTimeoutId = undefined;
+      this.dispatchCloseResult();
+    }
 
+    this.resetState();
+    this.session++;
     document.body.style.overflow = 'hidden';
+    this.isOpen = true;
+    await this.start(this.session);
+  }
 
-    if (this.alreadyShownInfoModal) return this.isOpen = true;
+  /** Catalog → default method → notice → first deposit address. */
+  private async start(session: number) {
+    await this.catalogLoad;
+    if (!this.isActive(session) || this.assets.length === 0) return;
 
-    const response = await InfoModal.show({
+    const asset = PaymentMethods.defaultAsset(this.assets);
+    const network = asset && PaymentMethods.networkFor(asset);
+    if (!asset || !network) return;
+    this.selectedAsset = asset.id;
+    this.selectedNetwork = network.id;
+
+    // The one blocking notice: the terms and the network about to be used,
+    // before requesting the address (the countdown starts then).
+    const accepted = await InfoModal.show({
       title: I18n.t.modal.info.disclaimerTitle,
       subtitle: I18n.t.modal.info.disclaimerSubtitle,
-      content: I18n.t.modal.info.disclaimerBody
-    })
-
-    if (response !== true) {
-      document.body.style.overflow = 'auto';
-      return this.dispatchEvent(new CustomEvent('dismissed'));
+      content: `${I18n.t.modal.info.disclaimerBody}<br><br>${this.networkConfirmBody(asset, network)}`,
+      lang: this.lang,
+    });
+    if (!this.isActive(session)) return;
+    if (accepted !== true) {
+      this.handleCloseRequest(); // reported as dismissed
+      return;
     }
-
-    this.isOpen = true
-    this.alreadyShownInfoModal = true;
+    await this.openDeposit(session, false);
   }
 
-  private closeTimeoutId?: ReturnType<typeof setTimeout>;
-
-  // Triggered by <smartpay-payment-modal> requesting to close (X, backdrop, Escape)
-  private handleCloseRequest() {
-    this.isOpen = false;
-    document.body.style.overflow = 'auto';
-
-    // Disconnect WebSocket if the user cancels before payment completion
-    if (this.currentStep === ModalStep.SHOW_QR && this.status !== 'success' && this.status !== 'error') {
-      this._service?.disconnectWebSocket();
-    }
-
-    // 🛡️ Limpiamos cualquier timeout anterior
-    if (this.closeTimeoutId) {
-      clearTimeout(this.closeTimeoutId);
-    }
-
-    this.closeTimeoutId = setTimeout(() => {
-      // Dispatch final event if it exists
-      if (this.successResult) {
-        switch (this.successResult.code) {
-          case ClientCode.payment_partial:
-            this.dispatchEvent(new CustomEvent('partialPayment', { detail: this.successResult }));
-            break;
-          default:
-            this.dispatchEvent(new CustomEvent('success', { detail: this.successResult }));
-            break;
-        }
-      } else if (this.error) {
-        switch (this.error.code) {
-          case ClientCode.payment_timeout:
-            this.dispatchEvent(new CustomEvent('expired', { detail: this.error }));
-            break;
-          default:
-            this.dispatchEvent(new CustomEvent('error', { detail: this.error }));
-            break;
-        }
-      } else {
-        this.dispatchEvent(new CustomEvent('dismissed'));
-      }
-
-      this.resetState();
-    }, 300);
+  private networkConfirmBody(asset: Asset, network: Network) {
+    return I18n.interpolate(I18n.t.modal.checkout.networkConfirmBody, {
+      symbol: asset.symbol,
+      network: network.name,
+    });
   }
 
-  // Triggered by <smartpay-payment-modal> when an asset is selected
-  private handleAssetSelect(event: CustomEvent<{ assetId: string }>) {
-    this.selectedAsset = event.detail.assetId;
-    this.currentStep = ModalStep.SELECT_NETWORK;
-    this.error = null;
+  // Triggered by <smartpay-payment-modal> "Retry" when the catalog failed
+  private async handleRetryLoad() {
+    const session = this.session;
+    await this.reloadCatalog();
+    await this.start(session);
   }
 
-  private handleExpired(event: CustomEvent<{ error: ClientError }>) {
-    this.error = event.detail.error;
+  // Triggered by <smartpay-payment-modal> "Retry" when the first address failed
+  private handleRetryDeposit() {
+    this.openDeposit(this.session, false);
   }
 
-  // Triggered by <smartpay-payment-modal> when a network is selected
-  private async handleInitiatePayment(event: CustomEvent<{ network: Network }>) {
-    if (!this.client || !this.processId) return;
-    this.selectedNetwork = event.detail.network.id;
-    if (!this.selectedAsset || !this.selectedNetwork) return;
+  /**
+   * Requests the deposit address of the current method. `changing`: from the
+   * QR screen, where a failure keeps the previous QR.
+   */
+  private async openDeposit(
+    session: number,
+    changing: boolean,
+    previous?: { assetId: string | null; networkId: string | null },
+  ) {
+    if (!this._service || !this.processId || !this.selectedAsset || !this.selectedNetwork) return;
 
-    if (!isApoloPayNetwork(event.detail.network)) {
-      const response = await InfoModal.show({
-        title: I18n.t.modal.info.disclaimerTitle,
-        content: I18n.t.modal.info.disclaimerConfirmation.replace('$termsURL', termsURL)
-      })
-      if (response !== true) return;
+    if (changing) {
+      this.changingMethod = true;
+      this.methodError = null;
+    } else {
+      this.currentStep = ModalStep.PREPARING;
+      this.prepareError = null;
+      this.error = null;
     }
-
-    const detail: QrRequestDetails = {
-      assetId: this.selectedAsset,
-      networkId: this.selectedNetwork
-    };
-
-    this.status = 'loading';
-    this.currentStep = ModalStep.SHOW_QR;
-    this.qrCodeUrl = null;
-    this.paymentAddress = null;
-    this.error = null;
-    this.successResult = null;
 
     try {
-      const qrData = await this._service!.fetchQrCodeDetails(detail, {
-        processId: this.processId,
-        onSuccess: (response: ClientResponse<PaymentResponseData>) => {
-          if (!this.isOpen) return;
-          this.status = 'processing';
-          this.currentStep = ModalStep.RESULT;
-          this.successResult = response;
+      const qrData = await this._service.fetchQrCodeDetails(
+        { assetId: this.selectedAsset, networkId: this.selectedNetwork },
+        {
+          processId: this.processId,
+          onSuccess: (response: ClientResponse<PaymentResponseData>) => {
+            if (!this.isActive(session)) return;
+            this.finish(response);
+          },
+          onPartialPayment: (response: ClientResponse<PartialPaymentResponseData>) => {
+            if (!this.isActive(session)) return;
+            this.onPartialPayment(response);
+          },
+          onError: (error: ClientError) => {
+            if (!this.isActive(session)) return;
+            this.finish(error);
+          },
+        },
+      );
+      if (!this.isActive(session) || this.isFinal) return;
 
-          setTimeout(() => {
-            this.status = 'success';
-          }, 2000);
-        },
-        onPartialPayment: (response: ClientResponse<PartialPaymentResponseData>) => {
-          if (!this.isOpen) return;
-          this.status = 'idle';
-          this.currentStep = ModalStep.SHOW_QR;
-          this.amount = Number(response.result?.amount || "0")
-          this.amountPaid = Number(response.result?.amountPaid || "0")
-          this.successResult = response;
-        },
-        onError: (error: ClientError) => {
-          if (!this.isOpen) return;
-          this.status = 'error';
-          this.currentStep = ModalStep.RESULT;
-          this.error = error;
-        }
-      });
+      this.qrData = qrData;
+      this.amounts = paymentAmountsFrom(qrData);
       this.qrCodeUrl = qrData.qrCodeUrl;
       this.paymentAddress = qrData.address;
       this.paymentUrl = qrData.paymentUrl || null;
       this.qrCodeExpiresAt = qrData.expiresAtMs;
-      this.amount = typeof qrData.amount === 'string' ? parseFloat(qrData.amount) : qrData.amount;
-      this.amountPaid = qrData.amountPaid !== undefined && qrData.amountPaid !== null
-        ? (typeof qrData.amountPaid === 'string' ? parseFloat(qrData.amountPaid) : qrData.amountPaid)
-        : undefined;
-      this.status = 'idle';
+      this.currentStep = ModalStep.SHOW_QR;
+      this.changingMethod = false;
+      this.checkingExpiry = false;
     } catch (e) {
-      const error = e as ClientError
-      this.error = error;
-      this.status = 'error';
+      console.error('Error fetching QR code details:', e);
+      if (!this.isActive(session)) return;
+      const error = e as ClientError;
 
-      if (error.code === ClientCode.paymentProcessNotAvailable) {
-        this.currentStep = ModalStep.RESULT;
-        return
+      if (error?.code === ClientCode.paymentProcessNotAvailable) {
+        this.finish(error);
+        return;
       }
 
-      console.error("Error fetching QR code details:", error);
-      this.currentStep = ModalStep.SELECT_NETWORK;
+      if (changing) {
+        // The previous address is still valid: keep paying it.
+        this.selectedAsset = previous?.assetId ?? this.selectedAsset;
+        this.selectedNetwork = previous?.networkId ?? this.selectedNetwork;
+        this.changingMethod = false;
+        this.methodError = I18n.t.modal.checkout.changeMethodError;
+      } else {
+        this.prepareError = error?.message || I18n.t.errors.qrFetchError;
+        this.error = { code: error?.code ?? ClientCode.qr_fetch_error, message: this.prepareError };
+      }
+    }
+  }
+
+  // Triggered by <smartpay-payment-modal> when the buyer picks another asset or network
+  private async handleMethodChange(event: CustomEvent<{ assetId: string; networkId: string }>) {
+    const session = this.session;
+    const { assetId, networkId } = event.detail;
+    if (assetId === this.selectedAsset && networkId === this.selectedNetwork) return;
+
+    const asset = this.assets.find((a) => a.id === assetId);
+    const network = asset?.networks.find((n) => n.id === networkId);
+    if (!asset || !network) return;
+
+    // Only a different network can lose funds: confirm it before the new
+    // address (and its countdown) is requested.
+    const sameNetwork = network.network.toLowerCase() === this.currentNetwork?.network.toLowerCase();
+    if (!sameNetwork) {
+      const accepted = await InfoModal.show({
+        title: I18n.t.modal.checkout.networkConfirmTitle,
+        content: this.networkConfirmBody(asset, network),
+        lang: this.lang,
+      });
+      if (accepted !== true || !this.isActive(session) || this.isFinal) return;
+    }
+
+    const previous = { assetId: this.selectedAsset, networkId: this.selectedNetwork };
+    this.selectedAsset = asset.id;
+    this.selectedNetwork = network.id;
+    await this.openDeposit(session, true, previous);
+  }
+
+  private onPartialPayment(response: ClientResponse<PartialPaymentResponseData>) {
+    if (this.isFinal || !this.qrData) return;
+    this.lastPartial = response;
+    this.amounts = atLeast(paymentAmountsFrom(this.qrData, response.result), this.amounts);
+  }
+
+  /** Success or error (socket, payment not available, simulated or expired): the payment is over. */
+  private finish(result: ClientResponse | ClientError) {
+    if (this.isFinal) return;
+    this.clearGrace();
+    this.checkingExpiry = false;
+    this.currentStep = ModalStep.RESULT;
+    if (result instanceof ClientResponse) {
+      this.successResult = result;
+      this.status = 'success';
+    } else {
+      this.error = result;
+      this.status = 'error';
+    }
+    this._service?.disconnectWebSocket();
+  }
+
+  // Triggered by the modal's countdown reaching zero
+  private handleExpired() {
+    if (this.isFinal || this.checkingExpiry || this.currentStep !== ModalStep.SHOW_QR) return;
+    this.checkingExpiry = true;
+    this.clearGrace();
+    this.graceTimeoutId = setTimeout(() => this.expire(), SmartPayButton.expiryGraceMs);
+  }
+
+  private expire() {
+    const amounts = this.amounts;
+    const hasPayment = !!amounts && amounts.paid > 0;
+    this.finish({
+      code: ClientCode.payment_timeout,
+      message: hasPayment
+        ? I18n.interpolate(I18n.t.modal.checkout.expiredPartial, {
+            paid: this.formatAmount(amounts!.paid),
+            due: this.formatAmount(amounts!.total),
+          })
+        : I18n.t.errors.timeout,
+    });
+  }
+
+  private clearGrace() {
+    if (this.graceTimeoutId) {
+      clearTimeout(this.graceTimeoutId);
+      this.graceTimeoutId = undefined;
+    }
+  }
+
+  // Triggered by <smartpay-payment-modal> requesting to close. A payment in
+  // progress was already confirmed by the buyer inside the modal.
+  private handleCloseRequest() {
+    if (!this.isOpen) return;
+    this.isOpen = false;
+    this.session++;
+    document.body.style.overflow = 'auto';
+    this.clearGrace();
+    this._service?.disconnectWebSocket();
+
+    if (this.closeTimeoutId) clearTimeout(this.closeTimeoutId);
+    this.closeTimeoutId = setTimeout(() => {
+      this.closeTimeoutId = undefined;
+      this.dispatchCloseResult();
+      this.resetState();
+    }, 300);
+  }
+
+  private dispatchCloseResult() {
+    if (this.successResult) {
+      this.dispatchEvent(new CustomEvent('success', { detail: this.successResult }));
+    } else if (this.error) {
+      const name = this.error.code === ClientCode.payment_timeout ? 'expired' : 'error';
+      this.dispatchEvent(new CustomEvent(name, { detail: this.error }));
+    } else if (this.lastPartial) {
+      this.dispatchEvent(new CustomEvent('partialPayment', { detail: this.lastPartial }));
+    } else {
+      this.dispatchEvent(new CustomEvent('dismissed'));
     }
   }
 
   private handleSandboxSimulate(event: CustomEvent<SandboxOutcome>) {
-    const outcome = event.detail;
+    const asset = this.currentAsset;
+    const network = this.currentNetwork;
 
-    switch (outcome) {
-      case 'success': {
-        const asset = this.assets.find((a: any) => a.id === this.selectedAsset);
-        const network = asset?.networks?.find((n: any) => n.id === this.selectedNetwork);
-
-        this.status = 'processing';
-        this.currentStep = ModalStep.RESULT;
-        this.successResult = new ClientResponse({
+    switch (event.detail) {
+      case 'success':
+        this.finish(new ClientResponse({
           code: ClientCode.payment_success,
           message: I18n.t.successes.success,
           result: {
-            id: '',
+            id: this.qrData?.id ?? '',
             network: network?.network ?? '',
             asset: asset?.symbol ?? '',
-            amount: this.amount,
+            amount: this.amounts?.total ?? 0,
             status: 'success',
           },
-        });
-
-        setTimeout(() => {
-          this.status = 'success';
-        }, 2000);
+        }));
         break;
-      }
 
       case 'partial': {
-        const asset = this.assets.find((a: any) => a.id === this.selectedAsset);
-        const network = asset?.networks?.find((n: any) => n.id === this.selectedNetwork);
-        const total = this.amount;
-        const paid = total * 0.4;
-
-        this.status = 'idle';
-        this.currentStep = ModalStep.SHOW_QR;
-        this.amount = total;
-        this.amountPaid = paid;
-        this.successResult = new ClientResponse({
+        const total = this.amounts?.total ?? 0;
+        // 40% more on every tap, never the whole amount.
+        const paid = Math.min((this.amounts?.paid ?? 0) + total * 0.4, total * 0.8);
+        this.onPartialPayment(new ClientResponse<PartialPaymentResponseData>({
           code: ClientCode.payment_partial,
           message: I18n.t.modal.sandbox.partialMessage,
           result: {
-            id: '',
+            id: this.qrData?.id ?? '',
             network: network?.network ?? '',
             asset: asset?.symbol ?? '',
             amount: total,
             amountPaid: paid,
             status: 'pending',
           },
-        });
+        }));
         break;
       }
 
       case 'error':
-        this.status = 'error';
-        this.currentStep = ModalStep.RESULT;
-        this.error = {
-          code: ClientCode.payment_failed,
-          message: I18n.t.errors.sandboxSimulatedError,
-        };
+        this.finish({ code: ClientCode.payment_failed, message: I18n.t.errors.sandboxSimulatedError });
         break;
 
       case 'expired':
-        this.status = 'error';
-        this.currentStep = ModalStep.RESULT;
-        this.error = {
-          code: ClientCode.payment_timeout,
-          message: I18n.t.errors.timeout,
-        };
+        this.expire();
         break;
-    }
-  }
-
-  // Triggered by <smartpay-payment-modal> "Back" buttons
-  private handleChangeStep(event: CustomEvent<ModalStep>) {
-    // Disconnect WebSocket if going back from QR step before completion
-    if (this.currentStep === ModalStep.SHOW_QR && event.detail !== ModalStep.RESULT) {
-      this._service?.disconnectWebSocket();
-    }
-    this.currentStep = event.detail;
-    this.status = 'idle'; // Reset status when moving back
-    this.error = null;
-    // Clear QR data if moving back from the QR step
-    if (this.currentStep !== ModalStep.SHOW_QR) {
-      this.qrCodeUrl = null;
-      this.paymentAddress = null;
-      this.paymentUrl = null;
     }
   }
 
@@ -453,7 +550,7 @@ export class SmartPayButton extends LitElement {
     return html`
       <div id="trigger-wrapper" @click=${this.handleOpen}>
         <slot>
-          <smartpay-trigger-button 
+          <smartpay-trigger-button
             .lang=${this.lang}
             .label=${this.label}
             .loading=${this.loading ||
@@ -473,7 +570,7 @@ export class SmartPayButton extends LitElement {
         .lang=${this.lang}
         .currentStep=${this.currentStep}
         .status=${this.status}
-        .productTitle=${this.productTitle}
+        .productTitle=${this.productTitle ?? ''}
         .error=${this.error}
         .isLoadingData=${this.isLoadingData}
         .assets=${this.assets}
@@ -481,17 +578,21 @@ export class SmartPayButton extends LitElement {
         .selectedNetwork=${this.selectedNetwork}
         .qrCodeUrl=${this.qrCodeUrl}
         .paymentAddress=${this.paymentAddress}
-        .amount=${this.amount}
-        .amountPaid=${this.amountPaid}
-        .email=${this.email}
+        .amount=${this.amounts?.total ?? 0}
+        .amountPaid=${this.amounts?.paid}
+        .email=${this.email ?? ''}
         .qrCodeExpiresAt=${this.qrCodeExpiresAt}
         .paymentUrl=${this.paymentUrl}
         .isSandbox=${this.client?.isSandbox() ?? false}
+        .prepareError=${this.prepareError}
+        .methodError=${this.methodError}
+        .changingMethod=${this.changingMethod}
+        .checkingExpiry=${this.checkingExpiry}
+        .paymentCode=${this.processId ?? ''}
         @closeRequest=${this.handleCloseRequest}
-        @assetSelect=${this.handleAssetSelect}
-        @retryLoad=${this.loadInitialData}
-        @networkSelect=${this.handleInitiatePayment}
-        @changeStep=${this.handleChangeStep}
+        @retryLoad=${this.handleRetryLoad}
+        @retryDeposit=${this.handleRetryDeposit}
+        @methodChange=${this.handleMethodChange}
         @expired=${this.handleExpired}
         @sandboxSimulate=${this.handleSandboxSimulate}
       ></smartpay-payment-modal>

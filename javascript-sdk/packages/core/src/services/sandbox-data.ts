@@ -2,6 +2,7 @@ import { Asset } from "../types/asset";
 import { Network, APOLOPAY_NETWORK_ID, isApoloPayNetwork } from "../types/network";
 import { QrResponseData } from "../types/payment-client-types";
 import { generateQrCodeDataUri } from "../utils/qr-code";
+import { sandboxIcons } from "./sandbox-icons";
 
 // Only used when the real asset catalog can't be fetched (e.g. offline demo).
 export const sandboxFallbackAssets: Asset[] = [
@@ -9,10 +10,10 @@ export const sandboxFallbackAssets: Asset[] = [
     id: 'sandbox-usdt',
     name: 'Tether USD',
     symbol: 'USDT',
-    image: '',
+    image: sandboxIcons.usdt,
     networks: [
-      { id: 'sandbox-near', name: 'NEAR', network: 'near', image: '', isNative: false },
-      { id: 'sandbox-ethereum', name: 'Ethereum', network: 'ethereum', image: '', isNative: false },
+      { id: 'sandbox-near', name: 'NEAR', network: 'near', image: sandboxIcons.near, isNative: false },
+      { id: 'sandbox-ethereum', name: 'Ethereum', network: 'ethereum', image: sandboxIcons.ethereum, isNative: false },
     ],
   },
 ];

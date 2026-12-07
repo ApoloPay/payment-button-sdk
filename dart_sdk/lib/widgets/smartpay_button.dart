@@ -1,5 +1,3 @@
-import 'package:nexora_smartpay_sdk/utils/build_rich_text.dart';
-import 'package:nexora_smartpay_sdk/widgets/info_modal.dart';
 import 'package:flutter/material.dart';
 import 'package:nexora_smartpay_sdk/assets/nexora_mark.dart';
 import 'package:nexora_smartpay_sdk/utils/nexora_style.dart';
@@ -54,7 +52,6 @@ class SmartPayButton extends StatefulWidget {
 
 class _SmartPayButtonState extends State<SmartPayButton> {
   bool _hasConfigError = false;
-  bool _alreadyShownInfoModal = false;
 
   @override
   void initState() {
@@ -98,23 +95,8 @@ class _SmartPayButtonState extends State<SmartPayButton> {
       return;
     }
 
-    if (!_alreadyShownInfoModal) {
-      final response = await InfoModal.show(
-        context,
-        title: I18n.t.modal.info.disclaimerTitle,
-        subtitle: I18n.t.modal.info.disclaimerSubtitle,
-        content: (context, style) {
-          return buildRichText(
-            I18n.t.modal.info.disclaimerBody,
-            baseStyle: style,
-          );
-        },
-      );
-      if (response != true) return widget.onDismissed?.call();
-      _alreadyShownInfoModal = true;
-    }
-
-    if (!context.mounted) return;
+    // The terms are part of the modal's one notice, together with the network
+    // (docs/CHECKOUT_FLOW.md, section 2): declining it reports onDismissed.
     await SmartPayModal.show(
       context,
       SmartPayOptions(

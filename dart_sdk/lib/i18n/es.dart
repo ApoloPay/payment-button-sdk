@@ -104,6 +104,44 @@ const es = Dictionary(
           'QR de prueba (modo sandbox) - Solo para mostrar, no contiene datos de pago reales.',
       simulateButton: 'Simular pago',
     ),
+    checkout: DictionaryModalCheckout(
+      networkConfirmTitle: 'Confirma la red',
+      networkConfirmBody:
+          'Vas a pagar con <strong>{symbol}</strong> por la red <strong>{network}</strong>. Envía desde una wallet en esa misma red: si envías por otra, los fondos se pierden.',
+      preparing: 'Preparando el código de pago',
+      expiresIn: 'Expira en {time}',
+      qrAnyWallet: 'Cualquier wallet',
+      qrBinance: 'Binance',
+      binanceHint:
+          'Escanéalo desde la app de Binance y revisa que la red y el monto coincidan antes de enviar.',
+      qrCaption: '{amount} por {network}',
+      assetLabel: 'Moneda',
+      selectAssetSheet: '¿Con qué moneda vas a pagar?',
+      selectNetworkSheet: 'Elige la red de {symbol}',
+      networkHint:
+          'Usa la misma red desde la que vas a enviar. Si envías por otra red, los fondos se pierden.',
+      sendExactly: 'Envía exactamente',
+      partialNotice:
+          'Recibimos un pago parcial. Envía el resto a la misma dirección.',
+      onlyNetworkWarning:
+          'Envía solo <strong>{symbol}</strong> por la red <strong>{network}</strong>. Cualquier otro activo o red se pierde.',
+      checkingExpiry:
+          'El tiempo terminó. Estamos verificando si llegó tu pago…',
+      expiredPartial:
+          'Recibimos {paid} de {due}. Contacta al soporte de Nexora con este código del pago para resolver el pago incompleto:',
+      leaveTitle: '¿Salir del pago?',
+      leaveBody:
+          'Si ya enviaste los fondos, espera a que se confirme antes de salir.',
+      leavePartialBody:
+          'Ya recibimos parte del pago. Si sales, dejarás de ver su estado aquí. Guarda el código del pago:',
+      leaveConfirm: 'Salir',
+      leaveStay: 'Seguir pagando',
+      changeMethodError:
+          'No pudimos cambiar el método de pago. Sigues pagando con el anterior.',
+      paidLabel: "Recibido",
+      remainingLabel: "Falta por pagar",
+      expiredTitle: "El tiempo para pagar terminó",
+    ),
   ),
   successes: DictionarySuccesses(
     success: 'Éxito',
@@ -118,7 +156,8 @@ const es = Dictionary(
     connectError: 'Error de conexión.',
     socketConnectionError: 'Error de conexión en el socket.',
     dataLoadError: 'No se pudo cargar los datos de pago.',
-    qrFetchError: 'Fallo al obtener los detalles del código QR.',
+    qrFetchError:
+        'No pudimos preparar el pago. Revisa tu conexión e intenta de nuevo, o elige otra red.',
     paymentProcessNotAvailable: 'El proceso de pago no está disponible.',
     getAssetsError: 'Error al obtener los activos.',
     unknownError: 'Ocurrió un error inesperado.',

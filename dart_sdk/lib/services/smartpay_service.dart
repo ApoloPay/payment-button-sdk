@@ -62,7 +62,8 @@ class SmartPayService {
       networkId: networkId,
     );
 
-    _socketService.connect(qrData.result!.id);
+    // Same id as the JS SDK: the merchant's processId.
+    _socketService.connect(options.processId);
 
     return qrData.result!;
   }

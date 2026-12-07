@@ -43,7 +43,8 @@ Desde acá en adelante el flujo es el mismo.
 - **Solo SDK — aviso bloqueante, antes de pedir la dirección.** Junta los términos actuales
   (diálogo "Términos y Condiciones") y la confirmación de la red en un solo diálogo, que nombra la
   moneda y la red elegidas. Se acepta una vez por apertura del modal. Cancelarlo cierra el modal
-  (evento `dismissed`, como hoy).
+  (evento `dismissed`, como hoy). Los términos dejan de mostrarse en el botón: viven en este
+  aviso, dentro del modal.
 - **Solo SDK — al cambiar de red** desde el QR, una confirmación corta de la red nueva ("Vas a
   pagar con {moneda} por la red {red}…") antes de pedir la nueva dirección. Cambiar solo la moneda
   sin cambiar de red no la pide.
@@ -121,7 +122,9 @@ Montos: lo que se muestra como pendiente es siempre lo que falta por pagar, nunc
 | Con resultado final | Cierra sin preguntar | Cierra |
 
 En el SDK la confirmación aplica a la X, Esc, el fondo (si `barrierDismissible`) y el botón atrás
-del sistema. No hay PIN.
+del sistema. No hay PIN. El código del pago (el `processId`) se muestra en un recuadro con botón
+"Copiar", tanto en la confirmación con pago parcial como en el resultado "vencido" con pago
+parcial, porque es lo que el comprador le da a soporte.
 
 ## 7. Diferencias propias de cada plataforma (se mantienen)
 
@@ -159,10 +162,10 @@ y los playgrounds (Vanilla, Angular) probados a mano.
 - Al llegar a cero, ocultar el QR durante la verificación (hoy queda visible).
 - Revisar que textos y orden coincidan con las secciones 3 a 5; el resto ya sigue este flujo.
 
-### Fase 5 — Publicación del SDK
-Versión menor nueva de los dos paquetes (el contrato con el backend no cambia, pero el modal se
-ve y se comporta distinto): CHANGELOG, aviso a los comercios integrados y capturas nuevas en el
-README.
+### Fase 5 — Registro de cambios
+Cada fase deja sus entradas en el `CHANGELOG.md` de Dart y en un changeset de JS. La publicación
+(versiones, aviso a los comercios integrados, capturas del README) la hace el responsable del SDK
+por su cuenta, fuera de este plan.
 
 ## 9. Pendientes de confirmar con el backend
 
