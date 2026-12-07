@@ -1210,9 +1210,10 @@ class _SmartPayModalState extends State<SmartPayModal> {
             backgroundColor: NexoraStyle.silver,
           ),
           const SizedBox(height: 12),
-          row('${I18n.t.modal.labels.paid}:', _formatAmount(amounts.paid)),
+          row('${I18n.t.modal.checkout.paidLabel}:',
+              _formatAmount(amounts.paid)),
           const SizedBox(height: 4),
-          row('${I18n.t.modal.labels.remainingToPay}:',
+          row('${I18n.t.modal.checkout.remainingLabel}:',
               _formatAmount(amounts.remaining)),
         ],
       ),
@@ -1343,13 +1344,20 @@ class _SmartPayModalState extends State<SmartPayModal> {
 
   Widget _buildResult() {
     final bool isSuccess = _finalResult is ClientResponse;
+    final result = _finalResult;
+    final bool isExpired =
+        result is ClientError && result.code == ClientCode.paymentTimeout;
     return Center(
       child: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(
-              isSuccess ? Icons.check_circle_outline : Icons.error_outline,
+              isSuccess
+                  ? Icons.check_circle_outline
+                  : isExpired
+                      ? Icons.timer_off_outlined
+                      : Icons.error_outline,
               color: isSuccess ? NexoraStyle.success : NexoraStyle.error,
               size: 80,
             ),
@@ -1357,7 +1365,9 @@ class _SmartPayModalState extends State<SmartPayModal> {
             buildRichText(
               isSuccess
                   ? I18n.t.modal.titles.success
-                  : I18n.t.modal.titles.error,
+                  : isExpired
+                      ? I18n.t.modal.checkout.expiredTitle
+                      : I18n.t.modal.titles.error,
               baseStyle: const TextStyle(
                 color: NexoraStyle.black,
                 fontSize: 24,

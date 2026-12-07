@@ -208,6 +208,9 @@ class DictionaryModalCheckout {
     required this.leaveConfirm,
     required this.leaveStay,
     required this.changeMethodError,
+    required this.paidLabel,
+    required this.remainingLabel,
+    required this.expiredTitle,
   });
   final String networkConfirmTitle;
   final String networkConfirmBody;
@@ -232,6 +235,9 @@ class DictionaryModalCheckout {
   final String leaveConfirm;
   final String leaveStay;
   final String changeMethodError;
+  final String paidLabel;
+  final String remainingLabel;
+  final String expiredTitle;
 }
 
 class DictionaryModalSandboxActions {

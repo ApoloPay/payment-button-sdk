@@ -11,6 +11,7 @@
 - When the countdown ends, the QR hides for 30 seconds while a last-second payment is checked; then the payment expires. If part of it was received, the result shows the payment code with a copy button.
 - Closing while paying asks first ("Leave the payment?"), and shows the payment code when part of it was received.
 - The success result shows directly, without the fake "processing" step.
+- Texts aligned with Nexora POS: an expired payment is titled "Time to pay ran out" (it said "Payment Error"), and the partial payment card says "Received" / "Left to pay".
 - The asset and network selectors and their lists show the catalog icons, and the sandbox fallback catalog now has placeholder icons.
 - If the first deposit address can't be requested, the modal says so with a retry; if changing the method fails, the previous QR stays.
 

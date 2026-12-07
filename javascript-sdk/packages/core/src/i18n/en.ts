@@ -106,7 +106,10 @@ export const en: Dictionary = {
       leavePartialBody: "We already received part of the payment. If you leave, you won't see its status here anymore. Keep the payment code:",
       leaveConfirm: "Leave",
       leaveStay: "Keep paying",
-      changeMethodError: "We couldn't change the payment method. You're still paying with the previous one."
+      changeMethodError: "We couldn't change the payment method. You're still paying with the previous one.",
+      paidLabel: "Received",
+      remainingLabel: "Left to pay",
+      expiredTitle: "Time to pay ran out"
     }
   },
   successes: {

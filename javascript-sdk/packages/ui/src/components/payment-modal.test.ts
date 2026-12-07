@@ -183,5 +183,13 @@ describe('smartpay-payment-modal: QR screen', () => {
     });
 
     expect(root.querySelector('.code-box code')?.textContent).toBe('proc-123');
+    expect(root.querySelector('.result-title')?.textContent).toBe('El tiempo para pagar terminó');
+  });
+
+  it('a payment received shows "Recibido" and "Falta por pagar"', async () => {
+    const root = await mount({ amountPaid: 40 });
+
+    const labels = [...root.querySelectorAll('.partial-card .balance-label')].map((l) => l.textContent);
+    expect(labels).toEqual(['Recibido:', 'Falta por pagar:']);
   });
 });

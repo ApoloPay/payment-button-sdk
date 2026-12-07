@@ -906,11 +906,11 @@ export class PaymentModal extends LitElement {
           <p>${checkout.partialNotice}</p>
           <div class="progress-track"><div class="progress-fill" style="width: ${progress}%"></div></div>
           <div class="balance-row">
-            <span class="balance-label">${t.modal.labels.paid}:</span>
+            <span class="balance-label">${t.modal.checkout.paidLabel}:</span>
             <span class="balance-value">${this.formatAmount(this.paid)}</span>
           </div>
           <div class="balance-row">
-            <span class="balance-label">${t.modal.labels.remainingToPay}:</span>
+            <span class="balance-label">${t.modal.checkout.remainingLabel}:</span>
             <span class="balance-value">${this.formatAmount(this.remaining)}</span>
           </div>
         </div>
@@ -970,10 +970,11 @@ export class PaymentModal extends LitElement {
     }
 
     if (this.status === 'error') {
+      const expired = this.error?.code === ClientCode.payment_timeout;
       return html`
         <div class="result-container">
-          <div class="error-icon">❌</div>
-          <h2 class="result-title">${t.modal.titles.error}</h2>
+          <div class="error-icon">${expired ? '⌛' : '❌'}</div>
+          <h2 class="result-title">${expired ? t.modal.checkout.expiredTitle : t.modal.titles.error}</h2>
           <p class="result-desc">${this.error?.message || t.errors.generic}</p>
           ${this.expiredWithPayment ? this.renderCode(t) : ''}
           <button class="btn-primary" style="width: 100%;" @click=${() => this.dispatchEvent(new CustomEvent('closeRequest'))}>${t.modal.actions.close}</button>

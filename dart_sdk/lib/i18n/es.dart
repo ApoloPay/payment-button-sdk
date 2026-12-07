@@ -138,6 +138,9 @@ const es = Dictionary(
       leaveStay: 'Seguir pagando',
       changeMethodError:
           'No pudimos cambiar el método de pago. Sigues pagando con el anterior.',
+      paidLabel: "Recibido",
+      remainingLabel: "Falta por pagar",
+      expiredTitle: "El tiempo para pagar terminó",
     ),
   ),
   successes: DictionarySuccesses(

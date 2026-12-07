@@ -224,6 +224,8 @@ void main() {
     await accept(tester);
 
     await simulate(tester, I18n.t.modal.sandbox.actions.expired);
+    expect(find.text(I18n.t.modal.checkout.expiredTitle, findRichText: true),
+        findsOneWidget);
     expect(
         find.text(I18n.t.errors.timeout, findRichText: true), findsOneWidget);
 

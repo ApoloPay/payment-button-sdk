@@ -108,7 +108,10 @@ export const es: Dictionary = {
       leavePartialBody: "Ya recibimos parte del pago. Si sales, dejarás de ver su estado aquí. Guarda el código del pago:",
       leaveConfirm: "Salir",
       leaveStay: "Seguir pagando",
-      changeMethodError: "No pudimos cambiar el método de pago. Sigues pagando con el anterior."
+      changeMethodError: "No pudimos cambiar el método de pago. Sigues pagando con el anterior.",
+      paidLabel: "Recibido",
+      remainingLabel: "Falta por pagar",
+      expiredTitle: "El tiempo para pagar terminó"
     }
   },
   successes: {

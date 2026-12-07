@@ -99,6 +99,9 @@ export interface Dictionary {
       leaveConfirm: string;
       leaveStay: string;
       changeMethodError: string;
+      paidLabel: string;
+      remainingLabel: string;
+      expiredTitle: string;
     };
   };
   successes: {
