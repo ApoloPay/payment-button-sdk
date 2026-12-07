@@ -11,6 +11,7 @@
 - When the countdown ends, the QR hides for 30 seconds while a last-second payment is checked; then the payment expires. If part of it was received, the result shows the payment code with a copy button.
 - Closing while paying asks first ("Leave the payment?"), and shows the payment code when part of it was received.
 - The success result shows directly, without the fake "processing" step.
+- The asset and network selectors and their lists show the catalog icons, and the sandbox fallback catalog now has placeholder icons.
 - If the first deposit address can't be requested, the modal says so with a retry; if changing the method fails, the previous QR stays.
 
 `core` adds `PaymentMethods`, `paymentAmountsFrom`, `remainingOf`, `atLeast` and the `checkout` texts. `ModalStep` gains `PREPARING`; `SELECT_ASSET` and `SELECT_NETWORK` are deprecated.

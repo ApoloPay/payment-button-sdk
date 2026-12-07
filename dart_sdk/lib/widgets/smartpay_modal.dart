@@ -13,6 +13,7 @@ import 'package:nexora_smartpay_sdk/utils/amount_formatter.dart';
 import 'package:nexora_smartpay_sdk/utils/build_rich_text.dart';
 import 'package:nexora_smartpay_sdk/utils/nexora_style.dart';
 import 'package:nexora_smartpay_sdk/widgets/info_modal.dart';
+import 'package:nexora_smartpay_sdk/widgets/checkout/catalog_icon.dart';
 import 'package:nexora_smartpay_sdk/widgets/checkout/payment_method.dart';
 import 'package:nexora_smartpay_sdk/widgets/scrollbar.dart';
 import 'package:qr_flutter/qr_flutter.dart';
@@ -931,10 +932,11 @@ class _SmartPayModalState extends State<SmartPayModal> {
                 color: Colors.white,
                 borderRadius: BorderRadius.circular(8),
               ),
-              child: (network?.image.isNotEmpty ?? false)
-                  ? Image.network(network!.image,
-                      filterQuality: FilterQuality.high)
-                  : const NexoraMark(size: 32),
+              child: CatalogIcon(
+                network?.image,
+                size: 32,
+                fallback: const NexoraMark(size: 32),
+              ),
             ),
           ],
         ),
@@ -962,6 +964,7 @@ class _SmartPayModalState extends State<SmartPayModal> {
     Widget selector({
       required String label,
       required String value,
+      required String? image,
       required bool canTap,
       required VoidCallback onTap,
     }) {
@@ -979,6 +982,10 @@ class _SmartPayModalState extends State<SmartPayModal> {
                 border: Border.all(color: NexoraStyle.silver),
               ),
               child: Row(children: [
+                if (image != null && image.isNotEmpty) ...[
+                  CatalogIcon(image),
+                  const SizedBox(width: 8),
+                ],
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -1014,6 +1021,7 @@ class _SmartPayModalState extends State<SmartPayModal> {
         selector(
           label: I18n.t.modal.checkout.assetLabel,
           value: asset?.symbol ?? '',
+          image: asset?.image,
           canTap: enabled && _assets.length > 1,
           onTap: _pickAsset,
         ),
@@ -1021,6 +1029,7 @@ class _SmartPayModalState extends State<SmartPayModal> {
         selector(
           label: I18n.t.modal.labels.network,
           value: network?.name ?? '',
+          image: network?.image,
           canTap: enabled && hasNetworkChoice,
           onTap: _pickNetwork,
         ),
@@ -1048,6 +1057,7 @@ class _SmartPayModalState extends State<SmartPayModal> {
     String? hint,
     required List<T> options,
     required String Function(T) labelOf,
+    required String Function(T) imageOf,
     required bool Function(T) isSelected,
   }) {
     return showModalBottomSheet<T>(
@@ -1082,6 +1092,9 @@ class _SmartPayModalState extends State<SmartPayModal> {
               ),
             for (final option in options)
               ListTile(
+                leading: imageOf(option).isEmpty
+                    ? null
+                    : CatalogIcon(imageOf(option), size: 28),
                 title: Text(
                   labelOf(option),
                   style: const TextStyle(
@@ -1106,6 +1119,7 @@ class _SmartPayModalState extends State<SmartPayModal> {
       title: I18n.t.modal.checkout.selectAssetSheet,
       options: _assets.where((a) => a.networks.isNotEmpty).toList(),
       labelOf: (asset) => '${asset.symbol} · ${asset.name}',
+      imageOf: (asset) => asset.image,
       isSelected: (asset) => asset.id == _asset?.id,
     );
     if (picked == null || !mounted) return;
@@ -1122,6 +1136,7 @@ class _SmartPayModalState extends State<SmartPayModal> {
       hint: I18n.t.modal.checkout.networkHint,
       options: asset.networks,
       labelOf: (network) => network.name,
+      imageOf: (network) => network.image,
       isSelected: (network) => network.id == _network?.id,
     );
     if (picked == null || !mounted) return;

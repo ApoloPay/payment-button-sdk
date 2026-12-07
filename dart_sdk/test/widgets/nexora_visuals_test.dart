@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:nexora_smartpay_sdk/services/sandbox_icons.dart';
+import 'package:nexora_smartpay_sdk/widgets/checkout/catalog_icon.dart';
 import 'package:nexora_smartpay_sdk/assets/nexora_mark.dart';
 import 'package:nexora_smartpay_sdk/i18n/i18n.dart';
 import 'package:nexora_smartpay_sdk/models/smartpay_models.dart';
@@ -116,9 +118,12 @@ void main() {
     });
 
     expect(find.text('USDT'), findsWidgets);
-    // The sandbox networks have no image, so the QR center falls back to the
-    // Nexora mark instead of a network icon.
-    expect(find.byType(NexoraMark), findsWidgets);
+    // The sandbox catalog has icons: Ethereum's in the QR center and the
+    // network selector, USDT's in the asset selector.
+    Finder icon(String source) => find.byWidgetPredicate(
+        (widget) => widget is CatalogIcon && widget.source == source);
+    expect(icon(SandboxIcons.ethereum), findsNWidgets(2));
+    expect(icon(SandboxIcons.usdt), findsOneWidget);
     expect(find.textContaining('Apolo'), findsNothing);
     expect(tester.takeException(), isNull);
 

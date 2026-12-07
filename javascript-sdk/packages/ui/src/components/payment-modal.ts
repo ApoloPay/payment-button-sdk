@@ -415,6 +415,15 @@ export class PaymentModal extends LitElement {
         font: inherit;
       }
       .method-selector:disabled { cursor: default; }
+      .method-selector { gap: 0.5rem; }
+      .method-text { flex: 1; min-width: 0; }
+      .method-icon {
+        width: 24px;
+        height: 24px;
+        border-radius: 50%;
+        object-fit: contain;
+        flex-shrink: 0;
+      }
       .method-selector .label { display: block; font-size: 0.75rem; color: var(--smartpay-text-muted); }
       .method-selector .value { display: block; font-weight: 600; font-size: 0.9rem; color: var(--smartpay-text); }
       .method-selector .chevron { color: var(--smartpay-text-muted); }
@@ -557,8 +566,11 @@ export class PaymentModal extends LitElement {
       }
       .sheet h3 { font-size: 1rem; margin: 0 0 0.25rem; }
       .sheet .hint { margin: 0 0 0.75rem; }
+      .sheet button .option-text { flex: 1; text-align: left; }
       .sheet button {
         display: flex;
+        align-items: center;
+        gap: 0.75rem;
         justify-content: space-between;
         width: 100%;
         border: none;
@@ -692,6 +704,16 @@ export class PaymentModal extends LitElement {
   ];
 
   // --- Render helpers ---
+
+  /** The catalog icon of an asset or network; nothing when it has none or fails. */
+  private renderIcon(src?: string) {
+    if (!src) return nothing;
+    return html`<img class="method-icon" src=${src} alt="" @error=${PaymentModal.hideBrokenIcon} />`;
+  }
+
+  private static hideBrokenIcon(event: Event) {
+    (event.target as HTMLImageElement).style.display = 'none';
+  }
 
   private renderCopyButton(key: string, value: string, t: Dictionary) {
     return html`
@@ -836,11 +858,13 @@ export class PaymentModal extends LitElement {
 
       <div class="method-bar">
         <button class="method-selector method-asset" ?disabled=${!assetChoice} @click=${(e: Event) => this.openPicker('asset', e)}>
-          <span><span class="label">${checkout.assetLabel}</span><span class="value">${symbol}</span></span>
+          ${this.renderIcon(asset?.image)}
+          <span class="method-text"><span class="label">${checkout.assetLabel}</span><span class="value">${symbol}</span></span>
           ${assetChoice ? html`<span class="chevron">▾</span>` : ''}
         </button>
         <button class="method-selector method-network" ?disabled=${!networkChoice} @click=${(e: Event) => this.openPicker('network', e)}>
-          <span><span class="label">${t.modal.labels.network}</span><span class="value">${networkName}</span></span>
+          ${this.renderIcon(network?.image)}
+          <span class="method-text"><span class="label">${t.modal.labels.network}</span><span class="value">${networkName}</span></span>
           ${networkChoice ? html`<span class="chevron">▾</span>` : ''}
         </button>
       </div>
@@ -970,12 +994,12 @@ export class PaymentModal extends LitElement {
                 .filter((a) => a.networks.length > 0)
                 .map((a) => html`
                   <button @click=${() => this.pickAsset(a)}>
-                    <span>${a.symbol} · ${a.name}</span>${a.id === this.selectedAsset ? html`<span>✓</span>` : ''}
+                    ${this.renderIcon(a.image)}<span class="option-text">${a.symbol} · ${a.name}</span>${a.id === this.selectedAsset ? html`<span>✓</span>` : ''}
                   </button>
                 `)
             : (asset?.networks ?? []).map((n) => html`
                 <button @click=${() => this.pickNetwork(n)}>
-                  <span>${n.name}</span>${n.id === this.selectedNetwork ? html`<span>✓</span>` : ''}
+                  ${this.renderIcon(n.image)}<span class="option-text">${n.name}</span>${n.id === this.selectedNetwork ? html`<span>✓</span>` : ''}
                 </button>
               `)}
         </div>
