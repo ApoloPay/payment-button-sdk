@@ -75,7 +75,8 @@ Mismo contenido y orden en los tres (el POS es la referencia visual: `payment_st
 9. **Modo prueba**: aviso de datos simulados y botón "Simular pago" (completo, parcial,
    rechazado/error, vencido).
 
-Montos: lo que se muestra como pendiente es siempre `monto - pagado` (nunca el monto total).
+Montos: lo que se muestra como pendiente es siempre lo que falta por pagar, nunca el monto total
+(en el SDK, el significado exacto de `amount`/`amountPaid` está pendiente: sección 9).
 
 ## 4. Tiempo y vencimiento
 
@@ -132,8 +133,7 @@ del sistema. No hay PIN.
 ## 8. Plan de trabajo
 
 ### Fase 1 — Arreglos del SDK que no esperan al rediseño
-Bajo riesgo, en Dart y JS:
-- "Restante por pagar" muestra el monto total en vez de `monto - pagado`.
+Bajo riesgo, en Dart y JS (el cálculo del pago parcial espera la sección 9):
 - Dart: volver atrás desde el QR no corta el socket ni el temporizador (puede saltar a "vencido"
   estando en la lista de redes).
 - Si `process/confirm` falla, no se muestra ningún error (los dos SDK).
@@ -166,6 +166,14 @@ README.
 
 ## 9. Pendientes de confirmar con el backend
 
-- En `partial_payment`, qué significa `amount` (¿total o restante?). La sección 3 asume total y
-  calcula el restante en el cliente.
-- Si el SDK recibe alguna vez `verifying` o `rejected` (hoy no existen en `process:*`).
+- **Qué significa cada monto en SmartPay.** El backend dijo (2026-12-07) que en
+  `partial_payment` `amount` es el total y `amountPaid` lo que falta por pagar, pero el SDK hoy
+  lee los campos de tres formas distintas ("Pagado" = `amountPaid`, "Restante" = `amount`, monto
+  del QR = `amount - amountPaid`) y nadie reportó la tarjeta de pago parcial en QR nuevos, lo que
+  sugiere que `amountPaid` llega en 0 al abrir (o sea, lo pagado). Hasta tener ejemplos reales no
+  se toca ese cálculo: la respuesta de `process/confirm` de un proceso nuevo (¿`amountPaid` en 0 o
+  con el total?) y un `partial_payment` con números conocidos (proceso de 100 en el que entraron
+  40). Cuando se confirme, el SDK traduce los campos apenas llegan a "pagado" y "falta", y la
+  pantalla usa solo esos dos.
+- **Estados.** El backend no planea agregar `verifying` ni `rejected` a `process:*`: en el SDK
+  esos estados no existen (sección 5).
