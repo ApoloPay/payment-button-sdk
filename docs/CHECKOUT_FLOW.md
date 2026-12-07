@@ -159,10 +159,10 @@ y los playgrounds (Vanilla, Angular) probados a mano.
 - Al llegar a cero, ocultar el QR durante la verificación (hoy queda visible).
 - Revisar que textos y orden coincidan con las secciones 3 a 5; el resto ya sigue este flujo.
 
-### Fase 5 — Publicación del SDK
-Versión menor nueva de los dos paquetes (el contrato con el backend no cambia, pero el modal se
-ve y se comporta distinto): CHANGELOG, aviso a los comercios integrados y capturas nuevas en el
-README.
+### Fase 5 — Registro de cambios
+Cada fase deja sus entradas en el `CHANGELOG.md` de Dart y en un changeset de JS. La publicación
+(versiones, aviso a los comercios integrados, capturas del README) la hace el responsable del SDK
+por su cuenta, fuera de este plan.
 
 ## 9. Pendientes de confirmar con el backend
 
