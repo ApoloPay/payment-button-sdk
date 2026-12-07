@@ -295,32 +295,43 @@ export class PaymentModal extends LitElement {
     qrBaseStyles,
     spinnerStyles,
     css`
+      /* The X stays reachable while the dialog scrolls, above the body
+         (which comes later in the DOM and would otherwise take its clicks).
+         The header itself lets clicks through to the content under it. */
       .modal-header {
-        position: relative;
-        padding: 1.5rem 1.5rem 0.5rem;
-        display: flex;
-        justify-content: center;
-        align-items: center;
-        min-height: 1.5rem;
+        position: sticky;
+        top: 0;
+        z-index: 10;
+        height: 0;
+        pointer-events: none;
       }
 
       .close-button {
         position: absolute;
-        top: 1.5rem;
-        right: 1.5rem;
-        background: none;
+        top: 1rem;
+        right: 1rem;
+        pointer-events: auto;
+        width: 2.25rem;
+        height: 2.25rem;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: var(--smartpay-bg, white);
         border: none;
+        border-radius: 50%;
+        box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
         cursor: pointer;
         color: var(--smartpay-text-muted);
         transition: color 0.2s;
-        padding: 5px;
+        padding: 0;
         font-size: 1.5rem;
+        line-height: 1;
       }
       .close-button:hover { color: var(--smartpay-text); }
 
       .modal-body {
         position: relative;
-        padding: 1rem 2rem 2.5rem;
+        padding: 3.25rem 2rem 2.5rem;
         text-align: center;
       }
 
