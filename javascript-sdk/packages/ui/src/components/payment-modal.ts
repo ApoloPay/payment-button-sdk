@@ -29,14 +29,16 @@ const qrIcon = svg`<svg class="format-icon" viewBox="0 0 24 24" aria-hidden="tru
   <path d="M3 3h8v8H3V3zm2 2v4h4V5H5zm8-2h8v8h-8V3zm2 2v4h4V5h-4zM3 13h8v8H3v-8zm2 2v4h4v-4H5zm8-2h2v2h-2v-2zm2 2h2v2h-2v-2zm-2 2h2v2h-2v-2zm4 0h2v2h-2v-2zm2-4h2v2h-2v-2zm0 4h2v4h-4v-2h2v-2zm-4 2h2v2h-2v-2z"/>
 </svg>`;
 
-/**
- * Small mark for the "Binance" option, in Binance yellow: the same as Nexora
- * POS's. Placeholder until the official logo from Binance's brand kit is
- * added (in both SDKs and the POS).
- */
-const binanceMark = svg`<svg class="format-icon" viewBox="0 0 18 18" aria-hidden="true">
-  <rect x="3.42" y="3.42" width="11.16" height="11.16" rx="1.44" fill="#F0B90B" transform="rotate(45 9 9)"/>
-  <rect x="7.02" y="7.02" width="3.96" height="3.96" fill="#000" transform="rotate(45 9 9)"/>
+/** The Binance logo for the "Binance" option (same shapes as `BinanceMark` in Dart). */
+const binanceMark = svg`<svg class="format-icon" viewBox="0 0 1024 1024" aria-hidden="true">
+  <circle cx="512" cy="512" r="512" fill="#f3ba2f"/>
+  <g fill="#fff">
+    <path d="M404.9 468 512 360.9l107.1 107.2 62.3-62.3L512 236.3 342.6 405.7z"/>
+    <path transform="rotate(-45.001 298.629 511.998)" d="M254.6 467.9h88.1V556h-88.1z"/>
+    <path d="M404.9 556 512 663.1l107.1-107.2 62.4 62.3h-.1L512 787.7 342.6 618.3l-.1-.1z"/>
+    <path transform="rotate(-45.001 725.364 512.032)" d="M681.3 468h88.1v88.1h-88.1z"/>
+    <path d="M575.2 512 512 448.7l-46.7 46.8-5.4 5.3-11.1 11.1-.1.1.1.1 63.2 63.2 63.2-63.3z"/>
+  </g>
 </svg>`;
 
 /**
