@@ -2,10 +2,14 @@ import { LitElement, html, css } from 'lit';
 import { property, state } from 'lit/decorators.js';
 import { I18n } from '@nexora-smartpay/core';
 
+/**
+ * "Expira en mm:ss" (docs/CHECKOUT_FLOW.md, section 3), in the alert color
+ * for the last 2 minutes. Emits `expired` once when it reaches zero.
+ */
 export class PaymentTimer extends LitElement {
   @property({ type: Number }) expiresAt: number = 0;
 
-  @state() private timerString: string = '-- : --';
+  @state() private remainingMs: number | null = null;
   private _interval: number | null = null;
 
   override connectedCallback() {
@@ -26,32 +30,21 @@ export class PaymentTimer extends LitElement {
 
   private startTimer() {
     this.stopTimer();
+    this.remainingMs = null;
 
     if (!this.expiresAt || isNaN(this.expiresAt)) return;
 
     const tick = () => {
-      const now = Date.now();
-      const distance = this.expiresAt - now;
+      const distance = this.expiresAt - Date.now();
 
       if (distance <= 0) {
         this.stopTimer();
-        const minLabel = I18n.t.modal.labels.minutes;
-        const secLabel = I18n.t.modal.labels.seconds;
-        this.timerString = `00 ${minLabel} : 00 ${secLabel}`;
+        this.remainingMs = 0;
         this.dispatchEvent(new CustomEvent('expired'));
         return;
       }
 
-      const minutes = Math.floor((distance % (1000 * 60 * 60)) / (1000 * 60));
-      const seconds = Math.floor((distance % (1000 * 60)) / 1000);
-
-      const m = minutes.toString().padStart(2, '0');
-      const s = seconds.toString().padStart(2, '0');
-
-      const minLabel = I18n.t.modal.labels.minutes;
-      const secLabel = I18n.t.modal.labels.seconds;
-
-      this.timerString = `${m} ${minLabel} : ${s} ${secLabel}`;
+      this.remainingMs = distance;
     };
 
     tick();
@@ -67,16 +60,34 @@ export class PaymentTimer extends LitElement {
 
   static override styles = css`
     :host {
-      display: block;
-      color: var(--smartpay-accent, #08090b);
-      font-weight: 600;
-      font-size: 0.9rem;
+      display: inline-block;
       margin-bottom: 1rem;
+    }
+
+    .chip {
+      display: inline-block;
+      padding: 0.35rem 0.9rem;
+      border-radius: 999px;
+      background: #f4f5f6;
+      color: var(--smartpay-accent, #08090b);
+      font-weight: 700;
+      font-size: 0.9rem;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .chip.urgent {
+      background: rgba(180, 35, 50, 0.1);
+      color: #b42332;
     }
   `;
 
   override render() {
-    return html`${this.timerString}`;
+    const left = this.remainingMs;
+    const time = left === null
+      ? '--:--'
+      : `${Math.floor(left / 60000).toString().padStart(2, '0')}:${Math.floor((left % 60000) / 1000).toString().padStart(2, '0')}`;
+    const urgent = left !== null && left < 2 * 60 * 1000;
+    return html`<span class="chip ${urgent ? 'urgent' : ''}" role="timer">${I18n.interpolate(I18n.t.modal.checkout.expiresIn, { time })}</span>`;
   }
 }
 
